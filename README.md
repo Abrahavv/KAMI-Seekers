@@ -6,7 +6,6 @@
 | --- | --- |
 | **Track** | Long Tail: Seeker Mobile Apps with CoinGecko Data |
 | **Installable APK** | **[Download KAMI v1.0.0 APK (GitHub Release)](https://github.com/Abrahavv/KAMI-Seekers/releases)** *(attach `.apk` once EAS build completes)* |
-| **Demo Video** | **[Watch 2:30 Demo Video](#)** *(add YouTube / Loom / X link before submission)* |
 | **Live Proxy API** | **https://kami-seekers.vercel.app/** *(server-side CoinGecko proxy — zero keys in APK)* |
 | **Built by** | **TargetsFi** (`targetsfi`) · *Simple targets, efficient returns.* |
 | **Coverage** | **Any Solana SPL / Token-2022 Contract Address (CA)**, pasted/shared links (Pump.fun, DexScreener, Solscan, Birdeye, WhatsApp, X), QR codes, human keywords (`"gold"`, `"dollar"`, `"SKR"`), plus **4 Instant Judge Presets** (`USDC`, `Gold GLDx`, `SKR`, live `Risk Demo`) |
