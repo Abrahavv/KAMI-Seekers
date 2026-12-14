@@ -11,14 +11,14 @@
 | **Coverage** | **Any Solana SPL / Token-2022 Contract Address (CA)**, DEX pool links (DexScreener, GeckoTerminal, Pump.fun, Solscan, Birdeye, WhatsApp, X), QR codes, human keywords (`"gold"`, `"dollar"`, `"SKR"`), **4 Live Market Presets** (`USDC`, `GLDx`, `SKR`, live `Risk Demo`) + **Solana Wallet Portfolio & PnL Tracker** |
 | **CoinGecko Layer** | **CoinGecko Analyst Pro Onchain API** (strictly server-side): Token Security Info, Token Top Pools, Pool-to-Mint Resolver, Top Holders, Recent Trades, Base & Quote `OHLCV`, Universal Pool Search, `new_pools`, `simple/price`, **Wallet Current Balances (`/onchain/wallets/{address}/balances`)**, **Wallet PnL (`/wallets/{address}/pnl`)**, **Wallet Swaps (`/wallets/{address}/trades`)** & **Wallet Transfers (`/wallets/{address}/transfers`)** |
 | **Quant & Safety Engine** | **Exact `BigInt` Cents & Basis Points** (`0` IEEE-754 drift · `1,000` fuzz invariants · Mandatory Safe Cap $S_{\max}$ at `1.00%` pool reserve · `4`-step `$20–$2,500` Slippage Ladder + Custom USD Buy Calculator · Fail-Closed `VETO` · `0`-diff Safe Alternative parity · Server `HTTP 403` Gate) |
-| **Mobile-Only UX** | **Native Android APK** (`npx solana-mobile@latest create` · `expo-web3js-minimal`): **QR Camera Scanner** (`expo-camera`), **Differentiated Haptics** (`expo-haptics`), **3-Second Anti-Impulse Hold Lock** (gating both Jupiter Swap & Solana Stamp on Red tokens), **Custom `$` Amount + 1-Tap Buy on Jupiter**, and **Paper Balance vs. Real Liquid Exit** |
+| **Mobile-Only UX** | **Native Android APK** (`npx solana-mobile@latest create` · `expo-web3js-minimal`): **QR Camera Scanner** (`expo-camera`), **Differentiated Haptics** (`expo-haptics`), **3-Second Anti-Impulse Hold Lock** (gating both Jupiter Swap & Solana Stamp on `NO TRADE` tokens), **Custom `$` Amount + 1-Tap Buy on Jupiter**, and **Paper Balance vs. Real Liquid Exit** |
 | **Solana Mobile Layer** | **Mobile Wallet Adapter (`@wallet-ui/react-native-web3js`)** on **Devnet** (Fake Wallet with auto-airdrop fallback) & **Mainnet** (Seeker / Seed Vault) + **SHA-256 Attested Memo Stamp (`@solana/spl-memo`)** + **Seeker Genesis Token (`SGT`)** detection + live **`SKR`** preset |
 | **Data Attribution** | **[Data powered by CoinGecko API](https://www.coingecko.com/en/api)** *(clickable across all mobile views)* · Solscan · GeckoTerminal |
 | **License** | Apache-2.0 |
 
 > ### `Native Android APK (Zero WebView/PWA) · Exact BigInt Fee + Slippage · Fail-Closed HTTP 403 Gate · Wallet Portfolio & PnL Tracker · QR Camera + Haptics · 3s Anti-Impulse Lock · MWA + SGT + SKR · 0 Leaked Keys`
 >
-> Everyday mobile users on Solana do not want candlestick terminals — they want to know in 2 seconds whether a token sent on WhatsApp, X, or a QR code is **real or a trap**, **how many exact dollars they get back after `30 bps` LP fees and $x \cdot y = k$ slippage** when exiting `$20`, `$100`, or `$500`, and **how their Solana wallet portfolio and PnL are performing**.
+> Everyday mobile users on Solana do not want candlestick terminals — they want to know in 2 seconds whether a token sent on WhatsApp, X, or a QR code is **real or a trap**, **how many exact dollars they get back after `30 bps` LP fees and $x \cdot y = k$ slippage** for any buy size (`$1–$100,000`), and **how their Solana wallet portfolio and PnL are performing**.
 >
 > **KAMI** is a single-screen native Android app built for **Solana Seeker**. Scan a QR code, paste any CA or DexScreener/Pump.fun link, type `"gold"` / `"dollar"` / `"SKR"`, or switch to the **Wallet Portfolio** tracker powered by **CoinGecko API**. KAMI computes a fail-closed **0–100 verdict** (`SAFE` `75–100` / `WARN` `45–74` / `NO TRADE` `<45` or `VETO`), vibrates the phone by risk tier, locks high-risk tokens behind both a **3-second physical hold** and a **server-enforced `HTTP 403` gate**, surfaces a live-scored **Safe Alternative** (`0`-point divergence) with 1-tap **Buy on Jupiter**, and seals a SHA-256 attested **KAMI Audit Stamp** on Solana via **Mobile Wallet Adapter**.
 
@@ -74,14 +74,14 @@ cd mobile && npx tsc --noEmit
 ## 1. Core Capabilities
 
 1. **Pre-Buy Token Safety Terminal & Custom Jupiter Calculator (`Token Scanner` Mode):**
-   - Audits **any Solana CA** (SPL, Token-2022, RWA, memecoin), pasted/shared links (DexScreener, GeckoTerminal, Pump.fun, Solscan, Birdeye, WhatsApp, X), scanned **QR codes** (`expo-camera`), or human keywords (`"gold"`, `"dollar"`, `"SKR"`), backed by **4 Live Market Intelligence Presets** (`USDC`, `Gold GLDx`, `SKR`, live `Risk Demo`) hydrated with real-time prices, `24h %`, and pool TVL.
+   - Audits **any Solana CA** (SPL, Token-2022, RWA, memecoin), pasted/shared links (DexScreener, GeckoTerminal, Pump.fun, Solscan, Birdeye, WhatsApp, X), scanned **QR codes** (`expo-camera`), or human keywords (`"gold"`, `"dollar"`, `"SKR"`), backed by **4 Live Market Intelligence Presets** (`USDC`, `GLDx`, `SKR`, live `Risk Demo`) hydrated with real-time prices, `24h %`, and pool TVL.
    - Features a **Custom USD Buy Calculator (`$1 – $100,000`)**, **Mandatory Safe Single-Order Cap ($S_{\max} = 1.00\%$ of active pool reserve)**, **4-Step `BigInt` Slippage & `30 bps` LP Fee Ladder (`$20 · $100 · $500 · $2,500`)**, **7D Pool Price Trajectory**, **Bicolor `BUY/SELL` Order Flow Bar**, **6-Cell Security Radar**, **Live DEX Swaps Tape**, and direct **`Buy $<amount> on Jupiter ↗`** links on every token and **Safe Alternative Card**.
 2. **Solana Wallet Portfolio, Current Coins & Real Liquid Exit (`Wallet Portfolio` Mode — Powered by CoinGecko API):**
    - Combines **4 CoinGecko Wallet endpoints in parallel**: **Current Balances** (`/onchain/wallets/{address}/balances?networks=solana`), **Wallet PnL** (`/onchain/wallets/{address}/pnl?networks=solana`), **DEX Swaps** (`/wallets/{address}/trades`), and **On-Chain Transfers** (`/wallets/{address}/transfers`).
    - Computes **Current Balance (Paper USD)** alongside **Real Liquid Exit (`BigInt` net cash after `30 bps` LP fee + $x \cdot y = k$ slippage against each holding's live `total_reserve_in_usd`)**, **Weighted 24h Portfolio Change**, **Unrealized/Realized PnL**, and **Wallet Health Score (`0–100`)**.
    - Organizes every wallet into **3 sub-views (`Coins` · `Allocation` · `Transactions`)** with official circular icons, `LIQUID / THIN / TRAP` badges, custom `$` Jupiter buy size, **1-tap `Buy on Jupiter ↗`**, and **1-tap `Audit`** on every coin currently held.
 3. **Phone-Only Tactile Protection & Server-Enforced MWA Attestation:**
-   - **Differentiated Haptics (`expo-haptics`)** + **3-Second Physical Anti-Impulse Hold Lock** on `RED` tokens, backed by `POST /api/attest` (`HTTP 403 Forbidden` on vetoed or locked tokens) and verifiable **Solana Memo Program** audit stamps with **Seeker Genesis Token (`SGT`)** detection.
+   - **Differentiated Haptics (`expo-haptics`)** + **3-Second Physical Anti-Impulse Hold Lock** on `NO TRADE` tokens, backed by `POST /api/attest` (`HTTP 403 Forbidden` on vetoed or locked tokens) and verifiable **Solana Memo Program** audit stamps with **Seeker Genesis Token (`SGT`)** detection.
 
 ---
 
@@ -102,9 +102,9 @@ flowchart LR
 
 | Invariant | Exact Integer Formulation (`10,000 bps = 100%`) | Guarantee |
 | :--- | :--- | :--- |
-| **`cents_conservation`** | $\Delta x_{\text{after}} = \lfloor 9970 \cdot \Delta x / 10000 \rfloor,\quad \Delta y_{\text{net}} = \lfloor (R_q \cdot \Delta x_{\text{after}}) / (R_q + \Delta x_{\text{after}}) \rfloor$ | Exact integer cents (`netOut + lpFee + slippage === inCents`), `0` IEEE-754 drift across `$20 / $100 / $500`. |
+| **`cents_conservation`** | $\Delta x_{\text{after}} = \lfloor 9970 \cdot \Delta x / 10000 \rfloor,\quad \Delta y_{\text{net}} = \lfloor (R_q \cdot \Delta x_{\text{after}}) / (R_q + \Delta x_{\text{after}}) \rfloor$ | Exact integer cents (`netOut + lpFee + slippage === inCents`), `0` IEEE-754 drift across `$20 / $100 / $500 / $2,500` and custom sizes. |
 | **`executable_reserve_cap`** | $L_{\text{exec}} = \min(L_{\text{topPool}}, L_{\text{tokenTotal}}),\quad R_q = \lfloor L_{\text{exec}} / 2 \rfloor$ | Evaluates exit slippage on single-pool executable depth rather than fragmented 10-pool sums. |
-| **`fail_closed_veto`** | $(\neg\text{info} \lor p \le 0 \lor L_{\text{exec}} < \$1\text{K} \lor \text{honeypot}) \Rightarrow (\text{VETO} \land \text{HTTP } 403)$ | Missing security feeds, null prices, or dead pools force `RED VETO` and hard-block `/api/attest` with `HTTP 403`. |
+| **`fail_closed_veto`** | $(\neg\text{info} \lor p \le 0 \lor L_{\text{exec}} < \$1\text{K} \lor \text{honeypot}) \Rightarrow (\text{VETO} \land \text{HTTP } 403)$ | Missing security feeds, null prices, or dead pools force `NO TRADE` (`VETO`) and hard-block `/api/attest` with `HTTP 403`. |
 | **`live_alternative_parity`** | $\text{SafeAlt.score}(m, A) \equiv \text{Audit.score}(m, A)$ | Safe Alternative cards run the exact same live engine (`0` points and `$0.00` divergence when tapped). |
 
 ---
@@ -144,7 +144,7 @@ Official clickable attribution (`coingecko-logo.svg` → `https://www.coingecko.
 | **Exact `BigInt` AMM Exit Math + Fail-Closed Veto + `0`-Diff Safe Alternative** | ● | — | ✅ Verified across 1,000 fuzz cases & live CoinGecko feeds (`npm test`) |
 | **Hardened Vercel Proxy (`/api/audit`, `/api/wallet`, `/api/attest`, `/api/presets`)** | ● | — | ✅ Strict `400/403/405/413`, bounded LRU/FIFO, pool URL resolver & security headers |
 | **Wallet Portfolio & PnL Tracker with CoinGecko API + 1-Tap Holding Risk Audit** | ● | — | ✅ Live in `api/wallet.js` & `WalletPnlView.tsx` |
-| **Native Android App (`expo-camera` QR, Haptics, 3s Hold Lock, MWA, SGT, Auto-Airdrop)** | ● | — | ✅ `npx tsc --noEmit` passes with `0` errors; EAS APK configured in `mobile/eas.json` |
+| **Native Android App (`expo-camera` QR, Haptics, 3s Hold Lock, MWA, SGT, Auto-Airdrop)** | ● | — | ✅ `tsc --noEmit` & React 19 ESLint pass with `0` errors; EAS APK configured in `mobile/eas.json` |
 | **Atomic In-App Jupiter Swap Execution & Android System Share-Target Plugin** | — | ● | Planned post-hackathon for 1-signature capped swaps from the Safe Alternative card |
 
 ---
@@ -204,6 +204,6 @@ KAMI-Seekers/
 ## 7. What This Repository Will Not Do
 
 - **No exposed API keys:** `COINGECKO_API_KEY` never enters `mobile/` or Git history — verified automatically by stage `[7/7]` of `npm test`.
-- **No synthetic risk scores or silent fail-opens:** Every score and Safe Alternative is computed live from CoinGecko Onchain feeds; missing feeds or dead pools (`<$1K`) fail closed to `RED VETO` (`HTTP 403`).
+- **No synthetic risk scores or silent fail-opens:** Every score and Safe Alternative is computed live from CoinGecko Onchain feeds; missing feeds or dead pools (`<$1K`) fail closed to `NO TRADE` (`VETO`, `HTTP 403`).
 - **No wrapped web apps or PWAs:** Strictly native Android built from the official Solana Mobile template.
 - **No custody of user funds & no financial advice:** Stateless pre-buy risk verification with local MWA signing powered by CoinGecko API.
