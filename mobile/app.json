@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "KAMI",
-    "slug": "kami-seeker",
+    "slug": "kimi",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -58,6 +58,11 @@
       "expo-status-bar",
       "expo-web-browser"
     ],
+    "extra": {
+      "eas": {
+        "projectId": "a06560a9-66ac-4b0a-8c0a-5c66f7492d04"
+      }
+    },
     "experiments": {
       "reactCompiler": true,
       "typedRoutes": true
