@@ -8,6 +8,7 @@ mobile/.env.*
 .agents/
 node_modules
 mobile/node_modules
+mobile/package-lock.json
 mobile/.expo
 mobile/android
 mobile/ios
