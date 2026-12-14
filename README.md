@@ -53,6 +53,12 @@ cd mobile && npx tsc --noEmit
 4. Switch to **`Wallet Portfolio`** → auto-track your connected MWA wallet, paste any Solana wallet address, or tap **`SKR Holder`** / **`RWA Wallet`** to inspect `Current Balance` vs. `Real Liquid Exit`, `Allocation`, and unified `Transactions` (swaps + transfers) — and tap **`Audit $<amount>`** or **`Buy $<amount> Jupiter ↗`** on any coin held.
 5. Tap **`Connect Wallet & Sign Audit Stamp`** → MWA connects (auto-airdropping Devnet SOL if your Fake Wallet has `0 SOL`), signs the SHA-256 attested Memo transaction, and opens Solana Explorer.
 
+### Live App Screenshots
+
+| Token Scanner & Live Market Intelligence | `100 SAFE` Verdict, Custom USD Calculator & BigInt Slippage Ladder |
+| :---: | :---: |
+| ![KAMI Token Scanner & Live Presets](docs/screenshots/01-scanner-home.png) | ![KAMI Safe Verdict, S_max & Slippage Ladder](docs/screenshots/02-safe-audit-ladder.png) |
+
 ### Before vs. After (Browser Tabs & Raw DEX Tools vs. KAMI)
 
 | Dimension | Generic DEX / Browser Tabs | KAMI (Native Solana Seeker App) |
@@ -167,6 +173,8 @@ KAMI-Seekers/
 │   ├── walletPnl.mjs                # CoinGecko Wallet Portfolio, PnL & Solana DEX trades aggregator
 │   ├── httpSecurity.mjs             # Security headers, 16KB body cap, URL guard & error sanitizer
 │   └── rateLimit.mjs                # Bounded FIFO/LRU per-IP rate limiter
+├── docs/
+│   └── screenshots/                 # Real mobile interface captures embedded in README.md
 ├── tests/
 │   └── verify.mjs                   # 7-stage automated verification suite (1,000 fuzz, live parity, anti-leak)
 └── mobile/                          # Official `npx solana-mobile@latest create` native Android app
