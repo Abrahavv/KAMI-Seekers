@@ -46,17 +46,14 @@ function fmtShortDate(iso: string | null): string {
 
 export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAuditToken }: Props) {
   const [addressInput, setAddressInput] = useState(connectedWallet || '')
-  const [buyAmtText, setBuyAmtText] = useState(String(amount))
+  const [buyAmtDraft, setBuyAmtDraft] = useState<string | null>(null)
   const [subTab, setSubTab] = useState<WalletSubTab>('coins')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<KamiWalletReport | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    setBuyAmtText(String(amount))
-  }, [amount])
+  const buyAmtText = buyAmtDraft ?? String(amount)
 
   const loadWallet = useCallback(async (target: string) => {
     const cleaned = target.trim()
@@ -90,20 +87,38 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
   }, [])
 
   useEffect(() => {
-    if (connectedWallet) {
-      setAddressInput(connectedWallet)
-      loadWallet(connectedWallet)
-    } else {
-      loadWallet('demo')
+    let active = true
+    const target = connectedWallet || 'demo'
+    const controller = new AbortController()
+    abortRef.current?.abort()
+    abortRef.current = controller
+
+    fetchKamiWallet(target, controller.signal)
+      .then((res) => {
+        if (!active) return
+        setError(null)
+        setReport(res)
+        setSubTab('coins')
+        if (!res.isLiveDemo) {
+          setAddressInput(res.walletAddress)
+        }
+      })
+      .catch((err) => {
+        if (!active || (err instanceof Error && err.name === 'AbortError')) return
+        setError(err instanceof Error ? err.message : 'Unable to fetch Solana Wallet Portfolio.')
+      })
+
+    return () => {
+      active = false
+      controller.abort()
     }
-    return () => abortRef.current?.abort()
-  }, [connectedWallet, loadWallet])
+  }, [connectedWallet])
 
   function applyBuyAmount() {
     Keyboard.dismiss()
     const parsed = Number(buyAmtText)
+    setBuyAmtDraft(null)
     if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
-      setBuyAmtText(String(amount))
       return
     }
     onChangeAmount(sanitizeUsdAmount(parsed, amount))
@@ -270,7 +285,7 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
                   <Text style={styles.buySizePrefix}>$</Text>
                   <TextInput
                     value={buyAmtText}
-                    onChangeText={setBuyAmtText}
+                    onChangeText={setBuyAmtDraft}
                     onSubmitEditing={applyBuyAmount}
                     keyboardType="number-pad"
                     returnKeyType="done"

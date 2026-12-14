@@ -65,11 +65,12 @@ export default function KamiHomeScreen() {
   const [error, setError] = useState<string | null>(null)
   const [verdict, setVerdict] = useState<KamiVerdict | null>(null)
   const [qrVisible, setQrVisible] = useState(false)
-  const [seekerVerified, setSeekerVerified] = useState(false)
+  const [verifiedSgtPubkey, setVerifiedSgtPubkey] = useState<string | null>(null)
   const [walletBusy, setWalletBusy] = useState(false)
 
   const abortRef = useRef<AbortController | null>(null)
   const reqSeqRef = useRef(0)
+  const initialUrlHandledRef = useRef(false)
 
   // Boot live presets & persisted recent scans
   useEffect(() => {
@@ -89,12 +90,10 @@ export default function KamiHomeScreen() {
   // Check Seeker Genesis Token (SGT) whenever wallet connects
   useEffect(() => {
     let active = true
-    if (!account?.publicKey) {
-      setSeekerVerified(false)
-      return
-    }
+    if (!account?.publicKey) return
+    const pkStr = account.publicKey.toBase58()
     checkSeekerGenesisToken(account.publicKey).then((hasSgt) => {
-      if (active) setSeekerVerified(hasSgt)
+      if (active) setVerifiedSgtPubkey(hasSgt ? pkStr : null)
     })
     return () => {
       active = false
@@ -173,7 +172,10 @@ export default function KamiHomeScreen() {
       }
     }
 
-    Linking.getInitialURL().then(handleIncomingUrl).catch(() => {})
+    if (!initialUrlHandledRef.current) {
+      initialUrlHandledRef.current = true
+      Linking.getInitialURL().then(handleIncomingUrl).catch(() => {})
+    }
     const sub = Linking.addEventListener('url', (event) => handleIncomingUrl(event.url))
     return () => sub.remove()
   }, [amount, runAudit])
@@ -235,6 +237,7 @@ export default function KamiHomeScreen() {
   }
 
   const connectedPubkey = account ? account.publicKey.toBase58() : null
+  const seekerVerified = Boolean(connectedPubkey && verifiedSgtPubkey === connectedPubkey)
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -395,7 +398,10 @@ export default function KamiHomeScreen() {
                     onSelect={(mint) => runAudit(mint, amount)}
                   />
                 )}
-                <AntiImpulseButton verdict={verdict} />
+                <AntiImpulseButton
+                  key={`${verdict.mint}:${verdict.amountUsd}:${verdict.score}`}
+                  verdict={verdict}
+                />
               </View>
             )}
           </>
@@ -432,7 +438,8 @@ export default function KamiHomeScreen() {
 }
 
 function PresetCard({ preset, onPress }: { preset: JudgePreset; onPress: () => void }) {
-  const [imgErr, setImgErr] = useState(false)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const imgErr = Boolean(preset.imageUrl && failedUrl === preset.imageUrl)
   const isRed = preset.expectedTier === 'RED'
   const subText =
     preset.priceUsd != null
@@ -446,7 +453,7 @@ function PresetCard({ preset, onPress }: { preset: JudgePreset; onPress: () => v
           source={{ uri: preset.imageUrl }}
           style={styles.presetIcon}
           contentFit="cover"
-          onError={() => setImgErr(true)}
+          onError={() => setFailedUrl(preset.imageUrl ?? null)}
         />
       ) : (
         <View

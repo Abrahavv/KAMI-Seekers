@@ -42,16 +42,10 @@ export function AntiImpulseButton({ verdict }: Props) {
       : null
 
   useEffect(() => {
-    setUnlocked(!isRed && !isVeto)
-    setHoldProgress(0)
-    setSignature(null)
-    setGateNotice(null)
-    setError(null)
-    elapsedRef.current = 0
     return () => {
       if (timerRef.current) clearInterval(timerRef.current)
     }
-  }, [verdict.mint, verdict.score, verdict.amountUsd, isRed, isVeto])
+  }, [])
 
   function startHold() {
     if (unlocked || signing || isVeto) return

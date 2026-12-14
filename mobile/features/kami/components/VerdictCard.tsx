@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Image } from 'expo-image'
 import * as WebBrowser from 'expo-web-browser'
@@ -22,16 +22,11 @@ interface Props {
 const QUICK_AMOUNTS = [20, 100, 500, 2500]
 
 export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }: Props) {
-  const [customText, setCustomText] = useState(String(amount))
-  const [iconFailed, setIconFailed] = useState(false)
+  const [draftAmount, setDraftAmount] = useState<string | null>(null)
+  const [failedIconUrl, setFailedIconUrl] = useState<string | null>(null)
 
-  useEffect(() => {
-    setCustomText(String(amount))
-  }, [amount])
-
-  useEffect(() => {
-    setIconFailed(false)
-  }, [verdict.mint, verdict.imageUrl])
+  const customText = draftAmount ?? String(amount)
+  const iconFailed = Boolean(verdict.imageUrl && failedIconUrl === verdict.imageUrl)
 
   const accent = tierColor(verdict.tier)
   const chg = verdict.change24hPct || 0
@@ -46,8 +41,8 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
   function submitCustomAmount() {
     Keyboard.dismiss()
     const parsed = Number(customText)
+    setDraftAmount(null)
     if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
-      setCustomText(String(amount))
       return
     }
     onChangeAmount(sanitizeUsdAmount(parsed, amount))
@@ -82,7 +77,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
               source={{ uri: verdict.imageUrl }}
               style={styles.tokenIcon}
               contentFit="cover"
-              onError={() => setIconFailed(true)}
+              onError={() => setFailedIconUrl(verdict.imageUrl ?? null)}
             />
           ) : (
             <View style={styles.tokenFallback}>
@@ -142,7 +137,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
             <Text style={styles.usdPrefix}>$</Text>
             <TextInput
               value={customText}
-              onChangeText={setCustomText}
+              onChangeText={setDraftAmount}
               onSubmitEditing={submitCustomAmount}
               keyboardType="number-pad"
               returnKeyType="done"
@@ -161,7 +156,10 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
             return (
               <Pressable
                 key={val}
-                onPress={() => onChangeAmount(val)}
+                onPress={() => {
+                  setDraftAmount(null)
+                  onChangeAmount(val)
+                }}
                 style={[styles.amountPill, active && styles.amountPillActive]}
               >
                 <Text style={[styles.amountPillText, active && styles.amountPillTextActive]}>
