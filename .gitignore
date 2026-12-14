@@ -6,6 +6,7 @@ mobile/.env.*
 !mobile/.env.example
 .vercel
 .agents/
+preview/
 node_modules
 mobile/node_modules
 mobile/package-lock.json

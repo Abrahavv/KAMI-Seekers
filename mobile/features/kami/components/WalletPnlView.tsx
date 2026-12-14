@@ -8,33 +8,60 @@ import {
   TextInput,
   View,
 } from 'react-native'
+import { Image } from 'expo-image'
 import * as WebBrowser from 'expo-web-browser'
 import * as Haptics from 'expo-haptics'
-import { Theme } from '@/constants/theme'
-import { KamiWalletReport } from '../types'
-import { COINGECKO_API_URL, fetchKamiWallet, formatSignedUsd, formatUsdCompact } from '../api'
+import { Theme, tierColor } from '@/constants/theme'
+import { KamiWalletHolding, KamiWalletReport, WalletSubTab } from '../types'
+import {
+  buildJupiterSwapUrl,
+  fetchKamiWallet,
+  formatSignedUsd,
+  formatTokenPrice,
+  formatTokenQty,
+  formatUsdCompact,
+  sanitizeUsdAmount,
+} from '../api'
 
 interface Props {
   connectedWallet: string | null
+  amount: number
+  onChangeAmount: (amount: number) => void
   onAuditToken: (mint: string) => void
 }
 
+const ALLOC_COLORS = ['#22c55e', '#38bdf8', '#eab308', '#a855f7', '#f97316', '#64748b']
+
 function shortAddr(addr: string): string {
-  return `${addr.slice(0, 4)}...${addr.slice(-4)}`
+  return `${addr.slice(0, 6)}...${addr.slice(-6)}`
 }
 
-export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
+function fmtShortDate(iso: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? ''
+    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAuditToken }: Props) {
   const [addressInput, setAddressInput] = useState(connectedWallet || '')
+  const [buyAmtText, setBuyAmtText] = useState(String(amount))
+  const [subTab, setSubTab] = useState<WalletSubTab>('coins')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<KamiWalletReport | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
 
+  useEffect(() => {
+    setBuyAmtText(String(amount))
+  }, [amount])
+
   const loadWallet = useCallback(async (target: string) => {
     const cleaned = target.trim()
     if (!cleaned) {
-      setError('Enter a Solana wallet address or tap Live SKR Trader Demo.')
+      setError('Enter a Solana wallet address or tap SKR Holder.')
       return
     }
     Keyboard.dismiss()
@@ -47,13 +74,14 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
     try {
       const res = await fetchKamiWallet(cleaned, controller.signal)
       setReport(res)
+      setSubTab('coins')
       if (!res.isLiveDemo) {
         setAddressInput(res.walletAddress)
       }
       Haptics.selectionAsync().catch(() => {})
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return
-      setError(err instanceof Error ? err.message : 'Unable to fetch CoinGecko Wallet PnL.')
+      setError(err instanceof Error ? err.message : 'Unable to fetch Solana Wallet Portfolio.')
     } finally {
       if (abortRef.current === controller) {
         setLoading(false)
@@ -65,13 +93,25 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
     if (connectedWallet) {
       setAddressInput(connectedWallet)
       loadWallet(connectedWallet)
+    } else {
+      loadWallet('demo')
     }
     return () => abortRef.current?.abort()
   }, [connectedWallet, loadWallet])
 
+  function applyBuyAmount() {
+    Keyboard.dismiss()
+    const parsed = Number(buyAmtText)
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
+      setBuyAmtText(String(amount))
+      return
+    }
+    onChangeAmount(sanitizeUsdAmount(parsed, amount))
+  }
+
   return (
     <View style={styles.wrap}>
-      {/* Wallet Input + Live Demo Trader Shortcut */}
+      {/* Wallet Address Input + 2 Live Solana Presets */}
       <View style={styles.searchCard}>
         <TextInput
           value={addressInput}
@@ -85,10 +125,13 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
         />
         <View style={styles.btnRow}>
           <Pressable onPress={() => loadWallet(addressInput)} style={styles.primaryBtn}>
-            <Text style={styles.primaryBtnText}>Load Wallet PnL</Text>
+            <Text style={styles.primaryBtnText}>Track Wallet</Text>
           </Pressable>
           <Pressable onPress={() => loadWallet('demo')} style={styles.secondaryBtn}>
-            <Text style={styles.secondaryBtnText}>Live SKR Trader</Text>
+            <Text style={styles.secondaryBtnText}>SKR Holder</Text>
+          </Pressable>
+          <Pressable onPress={() => loadWallet('defi')} style={styles.secondaryBtn}>
+            <Text style={styles.secondaryBtnText}>RWA Wallet</Text>
           </Pressable>
         </View>
       </View>
@@ -96,7 +139,9 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
       {loading && (
         <View style={styles.stateBox}>
           <ActivityIndicator color={Theme.textPrimary} />
-          <Text style={styles.stateText}>Fetching Solana Wallet PnL & DEX trades via CoinGecko API...</Text>
+          <Text style={styles.stateText}>
+            Fetching current wallet coins, Real Liquid Exit & PnL...
+          </Text>
         </View>
       )}
 
@@ -108,186 +153,373 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
 
       {report && !loading && (
         <View style={styles.card}>
+          {/* Header + Health Score */}
           <View style={styles.headerRow}>
             <View>
               <Text style={styles.walletLabel}>
-                {report.isLiveDemo ? 'LIVE SOLANA TRADER (SKR FEED)' : 'SOLANA WALLET PNL'}
+                {report.demoProfile ? report.demoProfile.toUpperCase() : 'SOLANA WALLET PORTFOLIO'}
               </Text>
               <Text style={styles.walletAddr}>{shortAddr(report.walletAddress)}</Text>
             </View>
-            <Pressable onPress={() => WebBrowser.openBrowserAsync(report.links.solscanWallet)}>
-              <Text style={styles.linkText}>Solscan ↗</Text>
-            </Pressable>
+            <View style={styles.headerRight}>
+              <View
+                style={[
+                  styles.healthBadge,
+                  { borderColor: tierColor(report.summary.walletHealthTier) },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.healthText,
+                    { color: tierColor(report.summary.walletHealthTier) },
+                  ]}
+                >
+                  Health {report.summary.walletHealthScore}/100
+                </Text>
+              </View>
+              <Pressable onPress={() => WebBrowser.openBrowserAsync(report.links.solscanWallet)}>
+                <Text style={styles.linkText}>Solscan ↗</Text>
+              </Pressable>
+            </View>
           </View>
 
-          {/* PnL Metrics Grid */}
-          <View style={styles.pnlGrid}>
-            <View style={styles.pnlCell}>
-              <Text style={styles.pnlLabel}>Net PnL</Text>
+          {/* 4 Executive KPIs */}
+          <View style={styles.kpiGrid}>
+            <View style={styles.kpiCell}>
+              <Text style={styles.kpiLabel}>Current Balance</Text>
+              <Text style={styles.kpiValue}>
+                {formatUsdCompact(report.summary.currentBalanceUsd)}
+              </Text>
+              <Text style={styles.kpiSub}>{report.summary.holdingsCount} current coins</Text>
+            </View>
+            <View style={styles.kpiCell}>
+              <Text style={styles.kpiLabel}>Real Liquid Exit</Text>
+              <Text style={[styles.kpiValue, { color: Theme.pos }]}>
+                {formatUsdCompact(report.summary.realLiquidExitUsd)}
+              </Text>
+              <Text style={styles.kpiSub}>
+                -{formatUsdCompact(report.summary.illiquidHaircutUsd)} AMM fee+slip
+              </Text>
+            </View>
+            <View style={styles.kpiCell}>
+              <Text style={styles.kpiLabel}>24h Portfolio Change</Text>
               <Text
                 style={[
-                  styles.pnlValue,
+                  styles.kpiValue,
+                  { color: report.summary.change24hUsd >= 0 ? Theme.pos : Theme.neg },
+                ]}
+              >
+                {formatSignedUsd(report.summary.change24hUsd)}
+              </Text>
+              <Text
+                style={[
+                  styles.kpiSub,
+                  { color: report.summary.change24hPct >= 0 ? Theme.pos : Theme.neg },
+                ]}
+              >
+                {report.summary.change24hPct >= 0 ? '+' : ''}
+                {report.summary.change24hPct}% (24h)
+              </Text>
+            </View>
+            <View style={styles.kpiCell}>
+              <Text style={styles.kpiLabel}>Total Net PnL</Text>
+              <Text
+                style={[
+                  styles.kpiValue,
                   { color: report.summary.netPnlUsd >= 0 ? Theme.pos : Theme.neg },
                 ]}
               >
                 {formatSignedUsd(report.summary.netPnlUsd)}
               </Text>
-            </View>
-            <View style={styles.pnlCell}>
-              <Text style={styles.pnlLabel}>Realized PnL</Text>
-              <Text
-                style={[
-                  styles.pnlValue,
-                  { color: report.summary.realizedPnlUsd >= 0 ? Theme.pos : Theme.neg },
-                ]}
-              >
-                {formatSignedUsd(report.summary.realizedPnlUsd)}
+              <Text style={styles.kpiSub}>
+                uPnL {formatSignedUsd(report.summary.unrealizedPnlUsd)}
               </Text>
-            </View>
-            <View style={styles.pnlCell}>
-              <Text style={styles.pnlLabel}>Unrealized</Text>
-              <Text
-                style={[
-                  styles.pnlValue,
-                  { color: report.summary.unrealizedPnlUsd >= 0 ? Theme.pos : Theme.neg },
-                ]}
-              >
-                {formatSignedUsd(report.summary.unrealizedPnlUsd)}
-              </Text>
-            </View>
-            <View style={styles.pnlCell}>
-              <Text style={styles.pnlLabel}>Tokens Traded</Text>
-              <Text style={styles.pnlValue}>{report.summary.totalTokensTraded}</Text>
             </View>
           </View>
 
-          {/* Top Traded Tokens — 1-Tap KAMI Risk Audit */}
-          {report.tokens.length > 0 ? (
-            <View style={styles.listSection}>
-              <Text style={styles.sectionTitle}>TOP TRADED TOKENS · TAP TO AUDIT RISK</Text>
-              {report.tokens.slice(0, 6).map((tok) => (
+          {/* 3 Sub-Tabs: Coins | Allocation | Transactions */}
+          <View style={styles.subTabs}>
+            {(['coins', 'allocation', 'txs'] as WalletSubTab[]).map((key) => {
+              const active = subTab === key
+              const label =
+                key === 'coins'
+                  ? `Coins (${report.holdings.length})`
+                  : key === 'allocation'
+                    ? 'Allocation'
+                    : 'Transactions'
+              return (
                 <Pressable
-                  key={tok.mint}
-                  onPress={() => onAuditToken(tok.mint)}
-                  style={styles.tokenRow}
+                  key={key}
+                  onPress={() => setSubTab(key)}
+                  style={[styles.subTab, active && styles.subTabActive]}
                 >
-                  <View style={styles.tokenLeft}>
-                    <Text style={styles.tokenSym}>{tok.symbol}</Text>
-                    <Text style={styles.tokenMeta}>
-                      Vol {formatUsdCompact(tok.volumeUsd)} · {tok.tradeCount} trades
-                    </Text>
-                  </View>
-                  <View style={styles.tokenRight}>
-                    <Text
-                      style={[
-                        styles.tokenPnl,
-                        { color: tok.netPnlUsd >= 0 ? Theme.pos : Theme.neg },
-                      ]}
-                    >
-                      {formatSignedUsd(tok.netPnlUsd)}
-                    </Text>
-                    <Text style={styles.auditCta}>Audit →</Text>
-                  </View>
+                  <Text style={[styles.subTabText, active && styles.subTabTextActive]}>
+                    {label}
+                  </Text>
                 </Pressable>
-              ))}
+              )
+            })}
+          </View>
+
+          {/* SUB-TAB 1: CURRENT COINS */}
+          {subTab === 'coins' && (
+            <View style={styles.listSection}>
+              <View style={styles.buySizeRow}>
+                <Text style={styles.buySizeLabel}>Jupiter Buy Size:</Text>
+                <View style={styles.buySizeInputWrap}>
+                  <Text style={styles.buySizePrefix}>$</Text>
+                  <TextInput
+                    value={buyAmtText}
+                    onChangeText={setBuyAmtText}
+                    onSubmitEditing={applyBuyAmount}
+                    keyboardType="number-pad"
+                    returnKeyType="done"
+                    maxLength={6}
+                    style={styles.buySizeInput}
+                  />
+                </View>
+                <Pressable onPress={applyBuyAmount} style={styles.miniBtn}>
+                  <Text style={styles.miniBtnText}>Set ${amount}</Text>
+                </Pressable>
+              </View>
+
+              {report.holdings.length > 0 ? (
+                report.holdings.map((h) => (
+                  <HoldingItem
+                    key={h.mint}
+                    holding={h}
+                    amount={amount}
+                    onAudit={() => onAuditToken(h.mint)}
+                  />
+                ))
+              ) : (
+                <Text style={styles.emptyText}>
+                  This wallet currently holds $0 in active Solana tokens. Tap &quot;SKR Holder&quot;
+                  or &quot;RWA Wallet&quot; above to inspect an active portfolio.
+                </Text>
+              )}
             </View>
-          ) : (
-            <Text style={styles.emptyText}>
-              No indexed DEX trades for this wallet yet (e.g. fresh Devnet Fake Wallet). Tap &quot;Live SKR Trader&quot; above to inspect an active Solana trader.
-            </Text>
           )}
 
-          {/* Recent DEX Trades */}
-          {report.recentTrades.length > 0 && (
+          {/* SUB-TAB 2: ALLOCATION */}
+          {subTab === 'allocation' && (
             <View style={styles.listSection}>
-              <Text style={styles.sectionTitle}>RECENT SOLANA DEX TRADES</Text>
-              {report.recentTrades.slice(0, 4).map((tr, i) => (
-                <View key={`${tr.txHash}-${i}`} style={styles.tradeRow}>
-                  <Text
-                    style={[
-                      styles.tradeKind,
-                      { color: tr.kind === 'BUY' ? Theme.pos : Theme.neg },
-                    ]}
-                  >
-                    {tr.kind}
+              <View style={styles.allocBar}>
+                {report.allocations.map((a, idx) => (
+                  <View
+                    key={`${a.symbol}-${idx}`}
+                    style={{
+                      width: `${Math.max(2, a.pct)}%`,
+                      height: '100%',
+                      backgroundColor: ALLOC_COLORS[idx % ALLOC_COLORS.length],
+                    }}
+                  />
+                ))}
+              </View>
+
+              {report.summary.topHoldingSharePct >= 55 && (
+                <View style={styles.warnBox}>
+                  <Text style={styles.warnText}>
+                    Concentration Notice: {report.summary.topHoldingSymbol} accounts for{' '}
+                    {report.summary.topHoldingSharePct}% of current wallet value.
                   </Text>
-                  <Text style={styles.tradeDex}>{tr.dex}</Text>
-                  <Text style={styles.tradeVol}>${tr.volumeUsd.toFixed(2)}</Text>
-                  {tr.solscanTxUrl && (
-                    <Pressable onPress={() => WebBrowser.openBrowserAsync(tr.solscanTxUrl!)}>
-                      <Text style={styles.linkText}>Tx ↗</Text>
-                    </Pressable>
-                  )}
+                </View>
+              )}
+
+              {report.allocations.map((a, idx) => (
+                <View key={`${a.symbol}-row-${idx}`} style={styles.allocRow}>
+                  <View style={styles.allocLeft}>
+                    <View
+                      style={[
+                        styles.allocDot,
+                        { backgroundColor: ALLOC_COLORS[idx % ALLOC_COLORS.length] },
+                      ]}
+                    />
+                    <Text style={styles.allocSym}>{a.symbol}</Text>
+                  </View>
+                  <Text style={styles.allocRight}>
+                    ${a.valueUsd.toFixed(2)} · <Text style={styles.allocPct}>{a.pct}%</Text>
+                  </Text>
                 </View>
               ))}
             </View>
           )}
 
-          <Pressable
-            onPress={() => WebBrowser.openBrowserAsync(report.links.coingeckoApi || COINGECKO_API_URL)}
-            style={styles.cgRow}
-          >
-            <View style={styles.cgDot} />
-            <Text style={styles.cgText}>{report.attribution} ↗</Text>
-          </Pressable>
+          {/* SUB-TAB 3: UNIFIED TRANSACTIONS (SWAPS + TRANSFERS) */}
+          {subTab === 'txs' && (
+            <View style={styles.listSection}>
+              {report.recentTrades.length > 0 ? (
+                report.recentTrades.map((tr, i) => {
+                  const isPos = tr.kind === 'BUY' || tr.kind === 'IN'
+                  const desc =
+                    tr.kind === 'IN' || tr.kind === 'OUT'
+                      ? `${tr.kind === 'IN' ? '+' : '-'}${formatTokenQty(tr.amount || tr.toAmount || tr.fromAmount || 0)} ${tr.symbol || tr.toSymbol || ''}`
+                      : `${formatTokenQty(tr.fromAmount || 0)} ${tr.fromSymbol || ''} → ${formatTokenQty(tr.toAmount || 0)} ${tr.toSymbol || ''}`
+                  return (
+                    <View key={`${tr.txHash}-${i}`} style={styles.tradeRow}>
+                      <Text
+                        style={[styles.tradeKind, { color: isPos ? Theme.pos : Theme.neg }]}
+                      >
+                        {tr.kind}
+                      </Text>
+                      <Text style={styles.tradeDesc} numberOfLines={1}>
+                        {desc}
+                      </Text>
+                      <Text style={styles.tradeDate}>{fmtShortDate(tr.timestamp)}</Text>
+                      {tr.volumeUsd > 0 && (
+                        <Text style={styles.tradeVol}>${tr.volumeUsd.toFixed(2)}</Text>
+                      )}
+                      {tr.solscanTxUrl && (
+                        <Pressable onPress={() => WebBrowser.openBrowserAsync(tr.solscanTxUrl!)}>
+                          <Text style={styles.linkText}>Tx ↗</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )
+                })
+              ) : (
+                <Text style={styles.emptyText}>No recent swaps or transfers indexed.</Text>
+              )}
+            </View>
+          )}
         </View>
       )}
     </View>
   )
 }
 
+function HoldingItem({
+  holding,
+  amount,
+  onAudit,
+}: {
+  holding: KamiWalletHolding
+  amount: number
+  onAudit: () => void
+}) {
+  const [imgErr, setImgErr] = useState(false)
+  const tagColor =
+    holding.liquidityTag === 'LIQUID'
+      ? Theme.pos
+      : holding.liquidityTag === 'THIN'
+        ? Theme.warn
+        : Theme.neg
+  const chgColor = holding.change24hPct >= 0 ? Theme.pos : Theme.neg
+  const jupUrl = holding.jupiterUrl || buildJupiterSwapUrl(holding.mint)
+
+  return (
+    <View style={styles.holdingCard}>
+      <View style={styles.holdingTop}>
+        <View style={styles.holdingLeft}>
+          {holding.imageUrl && !imgErr ? (
+            <Image
+              source={{ uri: holding.imageUrl }}
+              style={styles.holdingIcon}
+              contentFit="cover"
+              onError={() => setImgErr(true)}
+            />
+          ) : (
+            <View style={styles.holdingFallback}>
+              <Text style={styles.holdingFallbackText}>
+                {holding.symbol.slice(0, 2).toUpperCase()}
+              </Text>
+            </View>
+          )}
+          <View style={{ flex: 1 }}>
+            <View style={styles.holdingSymRow}>
+              <Text style={styles.holdingSym}>{holding.symbol}</Text>
+              <View style={[styles.liqTag, { borderColor: tagColor }]}>
+                <Text style={[styles.liqTagText, { color: tagColor }]}>{holding.liquidityTag}</Text>
+              </View>
+            </View>
+            <Text style={styles.holdingSub} numberOfLines={1}>
+              {formatTokenQty(holding.balance)} · {formatTokenPrice(holding.priceUsd)}{' '}
+              <Text style={{ color: chgColor }}>
+                ({holding.change24hPct >= 0 ? '+' : ''}
+                {holding.change24hPct}%)
+              </Text>
+            </Text>
+          </View>
+        </View>
+
+        <View style={{ alignItems: 'flex-end' }}>
+          <Text style={styles.holdingVal}>${holding.valueUsd.toFixed(2)}</Text>
+          {holding.unrealizedPnlUsd != null ? (
+            <Text
+              style={[
+                styles.holdingUpnl,
+                { color: holding.unrealizedPnlUsd >= 0 ? Theme.pos : Theme.neg },
+              ]}
+            >
+              uPnL {formatSignedUsd(holding.unrealizedPnlUsd)}
+            </Text>
+          ) : (
+            <Text style={styles.holdingUpnl}>Exit ${holding.netExitUsd.toFixed(2)}</Text>
+          )}
+        </View>
+      </View>
+
+      <View style={styles.holdingActions}>
+        <Text style={styles.holdingShare}>
+          {holding.allocationPct}% · Exit ${holding.netExitUsd.toFixed(2)}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <Pressable onPress={onAudit} style={styles.miniBtn}>
+            <Text style={styles.miniBtnText}>Audit ${amount}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => WebBrowser.openBrowserAsync(jupUrl)}
+            style={[styles.miniBtn, styles.miniBtnJup]}
+          >
+            <Text style={[styles.miniBtnText, { color: Theme.pos }]}>
+              Buy ${amount} Jupiter ↗
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
-  wrap: {
-    gap: 12,
-  },
+  wrap: { gap: 11 },
   searchCard: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 12,
     padding: 12,
-    gap: 10,
+    gap: 9,
   },
   input: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
     color: Theme.textPrimary,
-    fontSize: 13,
+    fontSize: 12.5,
   },
-  btnRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
+  btnRow: { flexDirection: 'row', gap: 6 },
   primaryBtn: {
     flex: 1,
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
-    paddingVertical: 11,
+    paddingVertical: 10,
     alignItems: 'center',
   },
-  primaryBtnText: {
-    color: Theme.bgCanvas,
-    fontSize: 13,
-    fontWeight: '800',
-  },
+  primaryBtnText: { color: Theme.bgCanvas, fontSize: 12, fontWeight: '800' },
   secondaryBtn: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
     alignItems: 'center',
   },
-  secondaryBtnText: {
-    color: Theme.textPrimary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  secondaryBtnText: { color: Theme.textPrimary, fontSize: 11.5, fontWeight: '700' },
   stateBox: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
@@ -297,167 +529,175 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  stateText: {
-    color: Theme.textSecondary,
-    fontSize: 13,
-    textAlign: 'center',
-  },
+  stateText: { color: Theme.textSecondary, fontSize: 12.5, textAlign: 'center' },
   errorBox: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.neg,
     borderRadius: 10,
-    padding: 12,
+    padding: 11,
   },
-  errorText: {
-    color: Theme.neg,
-    fontSize: 13,
-    fontWeight: '600',
-  },
+  errorText: { color: Theme.neg, fontSize: 12.5, fontWeight: '600' },
   card: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 12,
-    padding: 16,
-    gap: 14,
+    padding: 14,
+    gap: 12,
   },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  walletLabel: { color: Theme.pos, fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8 },
+  walletAddr: { color: Theme.textPrimary, fontSize: 15, fontWeight: '800', marginTop: 2 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  healthBadge: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
   },
-  walletLabel: {
-    color: Theme.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  walletAddr: {
-    color: Theme.textPrimary,
-    fontSize: 17,
-    fontWeight: '800',
-    marginTop: 2,
-  },
-  linkText: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
-    textDecorationLine: 'underline',
-  },
-  pnlGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  pnlCell: {
-    width: '48%',
+  healthText: { fontSize: 11, fontWeight: '800' },
+  linkText: { color: Theme.textSecondary, fontSize: 11.5, fontWeight: '700', textDecorationLine: 'underline' },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  kpiCell: {
+    width: '48.5%',
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
-    borderRadius: 8,
+    borderRadius: 9,
     padding: 10,
-  },
-  pnlLabel: {
-    color: Theme.textMuted,
-    fontSize: 11,
-  },
-  pnlValue: {
-    color: Theme.textPrimary,
-    fontSize: 15,
-    fontWeight: '800',
-    marginTop: 2,
-  },
-  listSection: {
-    gap: 8,
-  },
-  sectionTitle: {
-    color: Theme.textMuted,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  tokenRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: Theme.bgElevated,
-    borderWidth: 1,
-    borderColor: Theme.borderSubtle,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  tokenLeft: {
     gap: 2,
   },
-  tokenSym: {
-    color: Theme.textPrimary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  tokenMeta: {
-    color: Theme.textMuted,
-    fontSize: 11,
-  },
-  tokenRight: {
-    alignItems: 'flex-end',
-    gap: 2,
-  },
-  tokenPnl: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  auditCta: {
-    color: Theme.textSecondary,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  emptyText: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  tradeRow: {
+  kpiLabel: { color: Theme.textSecondary, fontSize: 10, fontWeight: '600' },
+  kpiValue: { color: Theme.textPrimary, fontSize: 15, fontWeight: '800' },
+  kpiSub: { color: Theme.textMuted, fontSize: 10 },
+  subTabs: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 6,
     borderBottomWidth: 1,
     borderColor: Theme.borderSubtle,
   },
-  tradeKind: {
-    fontSize: 12,
-    fontWeight: '800',
-    width: 44,
-  },
-  tradeDex: {
-    color: Theme.textSecondary,
-    fontSize: 12,
+  subTab: {
     flex: 1,
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
   },
-  tradeVol: {
-    color: Theme.textPrimary,
-    fontSize: 12,
-    fontWeight: '700',
-    marginRight: 10,
-  },
-  cgRow: {
+  subTabActive: { borderBottomColor: Theme.pos },
+  subTabText: { color: Theme.textSecondary, fontSize: 11.5, fontWeight: '700' },
+  subTabTextActive: { color: Theme.textPrimary },
+  listSection: { gap: 8 },
+  buySizeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  buySizeLabel: { color: Theme.textSecondary, fontSize: 11, fontWeight: '600' },
+  buySizeInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Theme.bgCanvas,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    borderRadius: 7,
+    paddingHorizontal: 8,
+    height: 32,
+  },
+  buySizePrefix: { color: Theme.textSecondary, fontSize: 12, fontWeight: '700', marginRight: 3 },
+  buySizeInput: { flex: 1, color: Theme.textPrimary, fontSize: 12, fontWeight: '700', paddingVertical: 0 },
+  holdingCard: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 9,
+    padding: 10,
+    gap: 8,
+  },
+  holdingTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  holdingLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  holdingIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: Theme.bgSurface },
+  holdingFallback: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: Theme.bgSurface,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  holdingFallbackText: { color: Theme.textPrimary, fontSize: 10, fontWeight: '800' },
+  holdingSymRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  holdingSym: { color: Theme.textPrimary, fontSize: 13, fontWeight: '800' },
+  liqTag: { borderWidth: 1, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 },
+  liqTagText: { fontSize: 8.5, fontWeight: '800' },
+  holdingSub: { color: Theme.textSecondary, fontSize: 10.5, marginTop: 2 },
+  holdingVal: { color: Theme.textPrimary, fontSize: 13, fontWeight: '800' },
+  holdingUpnl: { color: Theme.textSecondary, fontSize: 10, marginTop: 2 },
+  holdingActions: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     paddingTop: 6,
+    borderTopWidth: 1,
+    borderColor: Theme.borderSubtle,
   },
-  cgDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: Theme.pos,
+  holdingShare: { color: Theme.textMuted, fontSize: 10 },
+  miniBtn: {
+    backgroundColor: Theme.bgSurface,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
   },
-  cgText: {
-    color: Theme.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-    textDecorationLine: 'underline',
+  miniBtnJup: { borderColor: Theme.pos },
+  miniBtnText: { color: Theme.textPrimary, fontSize: 10.5, fontWeight: '700' },
+  allocBar: {
+    height: 12,
+    borderRadius: 6,
+    overflow: 'hidden',
+    flexDirection: 'row',
+    backgroundColor: Theme.bgElevated,
   },
+  warnBox: {
+    borderWidth: 1,
+    borderColor: Theme.warn,
+    borderRadius: 8,
+    padding: 9,
+  },
+  warnText: { color: Theme.warn, fontSize: 11, fontWeight: '600' },
+  allocRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  allocLeft: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  allocDot: { width: 8, height: 8, borderRadius: 4 },
+  allocSym: { color: Theme.textPrimary, fontSize: 12, fontWeight: '700' },
+  allocRight: { color: Theme.textSecondary, fontSize: 11.5 },
+  allocPct: { color: Theme.textPrimary, fontWeight: '800' },
+  tradeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+  },
+  tradeKind: { fontSize: 11, fontWeight: '800', width: 36 },
+  tradeDesc: { color: Theme.textPrimary, fontSize: 11, flex: 1 },
+  tradeDate: { color: Theme.textMuted, fontSize: 10 },
+  tradeVol: { color: Theme.textPrimary, fontSize: 11, fontWeight: '700' },
+  emptyText: { color: Theme.textSecondary, fontSize: 12, lineHeight: 18 },
 })

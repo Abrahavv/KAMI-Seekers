@@ -10,7 +10,7 @@ import {
 import { evaluateDeterministicVerdict } from '../lib/verdict.mjs';
 import { runPreSwapTokenCheck } from '../lib/preSwapCheck.mjs';
 import { GLDX_MINT } from '../lib/catalog.mjs';
-import { createKamiServer } from '../server.mjs';
+import { createKamiServer } from '../lib/appServer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -154,7 +154,15 @@ async function testHttpAndLiveCoinGecko() {
 
     logPass('[3/7]', 'HTTP 405/400/413 enforcement & security headers (nosniff, DENY, Referrer-Policy)');
 
-    // [4/7] Live CoinGecko Parity: SafeAlternative.score === direct /api/audit score
+    // [4/7] Live CoinGecko Parity, Custom Amount, S_max Ladder & Jupiter Swap Link
+    const customRes = await fetch(`${baseUrl}/api/audit?q=gold&amount=350`);
+    assert.equal(customRes.status, 200);
+    const customAudit = await customRes.json();
+    assert.equal(customAudit.amountUsd, 350, 'Custom user buy amount must be respected');
+    assert.ok(customAudit.safeCapUsd > 0, 'Expected positive S_max safeCapUsd on GLDx');
+    assert.equal(customAudit.slippageLadder?.length, 4, 'Expected 4-step BigInt slippage ladder');
+    assert.ok(customAudit.links?.jupiter?.startsWith('https://jup.ag/swap/'), 'Expected Jupiter swap link');
+
     const riskRes = await fetch(`${baseUrl}/api/audit?q=risk-demo&amount=100`);
     assert.equal(riskRes.status, 200);
     const riskVerdict = await riskRes.json();
@@ -162,6 +170,10 @@ async function testHttpAndLiveCoinGecko() {
     assert.ok(riskVerdict.execution && typeof riskVerdict.execution.netOutUsd === 'number');
 
     if (riskVerdict.safeAlternative) {
+      assert.ok(
+        riskVerdict.safeAlternative.jupiterUrl?.startsWith('https://jup.ag/swap/'),
+        'SafeAlternative must include direct Jupiter buy link'
+      );
       const altMint = riskVerdict.safeAlternative.mint;
       const directAltRes = await fetch(`${baseUrl}/api/audit?q=${encodeURIComponent(altMint)}&amount=100`);
       assert.equal(directAltRes.status, 200);
@@ -178,7 +190,7 @@ async function testHttpAndLiveCoinGecko() {
       );
     }
 
-    logPass('[4/7]', 'Live CoinGecko audit + 0-divergence SafeAlternative === Audit parity');
+    logPass('[4/7]', 'Live CoinGecko custom buy amount, S_max ladder, Jupiter links & 0-diff SafeAlternative parity');
 
     // [5/7] DexScreener Pool URL resolution & Server HTTP 403 Attestation Gate
     const gldxReport = await runPreSwapTokenCheck(GLDX_MINT);
@@ -212,14 +224,23 @@ async function testHttpAndLiveCoinGecko() {
 
     logPass('[5/7]', 'DexScreener pool URL resolution -> token mint & server-enforced HTTP 403 gate');
 
-    // [6/7] Zero-RPC CoinGecko Analyst Wallet PnL & Trades
+    // [6/7] CoinGecko Wallet Portfolio (Current Balances, Real Liquid Exit, PnL, Swaps + Transfers)
     const walletRes = await fetch(`${baseUrl}/api/wallet?address=demo`);
     assert.equal(walletRes.status, 200);
     const walletJson = await walletRes.json();
     assert.ok(walletJson.walletAddress && walletJson.walletAddress.length >= 32);
+    assert.equal(typeof walletJson.summary?.currentBalanceUsd, 'number');
+    assert.equal(typeof walletJson.summary?.realLiquidExitUsd, 'number');
+    assert.ok(Array.isArray(walletJson.holdings), 'Expected current holdings array');
+    if (walletJson.holdings.length > 0) {
+      assert.ok(
+        walletJson.holdings[0].jupiterUrl?.startsWith('https://jup.ag/swap/'),
+        'Every wallet holding must include a Jupiter buy link'
+      );
+    }
     assert.equal(walletJson.links.coingeckoApi, 'https://www.coingecko.com/en/api');
 
-    logPass('[6/7]', `Zero-RPC CoinGecko Wallet PnL & Trades verified live (${walletJson.walletAddress.slice(0, 6)}...)`);
+    logPass('[6/7]', `CoinGecko Wallet Portfolio (Balances + Real Exit + PnL + Transfers) verified live (${walletJson.walletAddress.slice(0, 6)}...)`);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -256,11 +277,19 @@ function testAntiLeakAndAttribution() {
     path.join(ROOT_DIR, 'mobile', 'features', 'kami', 'components', 'VerdictCard.tsx'),
     'utf8'
   );
+  const walletViewSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'mobile', 'features', 'kami', 'components', 'WalletPnlView.tsx'),
+    'utf8'
+  );
   const homeSrc = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'app', 'index.tsx'), 'utf8');
-  assert.ok(verdictCardSrc.includes('COINGECKO_API_URL') && verdictCardSrc.includes('openBrowserAsync'));
-  assert.ok(homeSrc.includes('COINGECKO_API_URL') && homeSrc.includes('openBrowserAsync'));
 
-  logPass('[7/7]', `Scanned ${allFiles.length} source files: 0 leaked secrets & clickable CoinGecko attribution verified`);
+  // Verify official brand assets & single unified footer (no duplicated CoinGecko/Solana logos inside cards)
+  assert.ok(homeSrc.includes('COINGECKO_API_URL') && homeSrc.includes('openBrowserAsync'));
+  assert.ok(homeSrc.includes('targetsfi-logo.png') && homeSrc.includes('coingecko-logo.svg') && homeSrc.includes('solana-logo.svg'));
+  assert.ok(!verdictCardSrc.includes('coingecko-logo.svg') && !walletViewSrc.includes('coingecko-logo.svg'));
+  assert.ok(verdictCardSrc.includes('buildJupiterSwapUrl') && walletViewSrc.includes('buildJupiterSwapUrl'));
+
+  logPass('[7/7]', `Scanned ${allFiles.length} source files: 0 leaked secrets, single-instance brand logos & Jupiter links verified`);
 }
 
 async function main() {

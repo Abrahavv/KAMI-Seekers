@@ -1,10 +1,16 @@
-import React, { useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import React, { useEffect, useState } from 'react'
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Image } from 'expo-image'
 import * as WebBrowser from 'expo-web-browser'
-import { Theme, tierColor } from '@/constants/theme'
+import { Theme, tierActionLabel, tierColor } from '@/constants/theme'
 import { AuditAmount, KamiVerdict } from '../types'
-import { COINGECKO_API_URL, formatTokenPrice, formatUsdCompact } from '../api'
+import {
+  buildJupiterSwapUrl,
+  formatTokenPrice,
+  formatTokenQty,
+  formatUsdCompact,
+  sanitizeUsdAmount,
+} from '../api'
 
 interface Props {
   verdict: KamiVerdict
@@ -13,25 +19,76 @@ interface Props {
   seekerVerified: boolean
 }
 
-const AMOUNTS: AuditAmount[] = [20, 100, 500]
+const QUICK_AMOUNTS = [20, 100, 500, 2500]
 
 export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }: Props) {
-  const [showMetrics, setShowMetrics] = useState(false)
+  const [customText, setCustomText] = useState(String(amount))
+  const [iconFailed, setIconFailed] = useState(false)
+
+  useEffect(() => {
+    setCustomText(String(amount))
+  }, [amount])
+
+  useEffect(() => {
+    setIconFailed(false)
+  }, [verdict.mint, verdict.imageUrl])
+
   const accent = tierColor(verdict.tier)
   const chg = verdict.change24hPct || 0
   const chgColor = chg >= 0 ? Theme.pos : Theme.neg
   const exec = verdict.execution
+  const jupUrl = verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint)
+  const estTokens =
+    verdict.priceUsd && verdict.priceUsd > 0 && exec
+      ? formatTokenQty(exec.netOutUsd / verdict.priceUsd)
+      : null
+
+  function submitCustomAmount() {
+    Keyboard.dismiss()
+    const parsed = Number(customText)
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
+      setCustomText(String(amount))
+      return
+    }
+    onChangeAmount(sanitizeUsdAmount(parsed, amount))
+  }
+
+  // Downsample 7D sparkline to 24 clean native vertical micro-bars
+  const sparkPrices = verdict.sparkline7d?.prices || []
+  const sampledBars = (() => {
+    if (sparkPrices.length < 2) return []
+    const target = 24
+    const out: number[] = []
+    for (let i = 0; i < target; i++) {
+      const idx = Math.min(sparkPrices.length - 1, Math.floor((i / (target - 1)) * (sparkPrices.length - 1)))
+      out.push(sparkPrices[idx])
+    }
+    const min = Math.min(...out)
+    const max = Math.max(...out)
+    const span = max - min || 1
+    return out.map((p) => 0.2 + ((p - min) / span) * 0.8)
+  })()
+
+  const buyPct = Number(verdict.metrics.buyPct ?? 50)
+  const sellPct = Number(verdict.metrics.sellPct ?? 50)
 
   return (
     <View style={styles.card}>
-      {/* Top Row: Token Icon + Identity + 0-100 Score */}
+      {/* Top Hero: Token Icon + Identity + 0-100 Score */}
       <View style={styles.topRow}>
         <View style={styles.identityRow}>
-          {verdict.imageUrl ? (
-            <Image source={{ uri: verdict.imageUrl }} style={styles.tokenIcon} contentFit="cover" />
+          {verdict.imageUrl && !iconFailed ? (
+            <Image
+              source={{ uri: verdict.imageUrl }}
+              style={styles.tokenIcon}
+              contentFit="cover"
+              onError={() => setIconFailed(true)}
+            />
           ) : (
             <View style={styles.tokenFallback}>
-              <Text style={styles.tokenFallbackText}>{verdict.symbol.slice(0, 2).toUpperCase()}</Text>
+              <Text style={styles.tokenFallbackText}>
+                {(verdict.symbol || 'TK').slice(0, 2).toUpperCase()}
+              </Text>
             </View>
           )}
 
@@ -43,7 +100,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
               </View>
             </View>
             <Text style={styles.name} numberOfLines={1}>
-              {verdict.name}
+              {verdict.name} · {verdict.mint.slice(0, 4)}..{verdict.mint.slice(-4)}
             </Text>
             <View style={styles.priceRow}>
               <Text style={styles.price}>{formatTokenPrice(verdict.priceUsd)}</Text>
@@ -57,46 +114,165 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
 
         <View style={[styles.scoreBox, { borderColor: accent }]}>
           <Text style={[styles.scoreNum, { color: accent }]}>{verdict.score}</Text>
-          <Text style={[styles.scoreTier, { color: accent }]}>{verdict.veto ? 'VETO' : verdict.tier}</Text>
+          <Text style={[styles.scoreTier, { color: accent }]}>
+            {tierActionLabel(verdict.tier)}
+          </Text>
         </View>
       </View>
 
-      {/* Exit Size Selector ($20 / $100 / $500) + Explicit BigInt LP Fee & Slippage */}
-      <View style={styles.execSection}>
-        <View style={styles.amountRow}>
-          <Text style={styles.amountLabel}>Exit liquidity test:</Text>
-          <View style={styles.amountPills}>
-            {AMOUNTS.map((val) => {
-              const active = val === amount
-              return (
-                <Pressable
-                  key={val}
-                  onPress={() => onChangeAmount(val)}
-                  style={[styles.amountPill, active && styles.amountPillActive]}
-                >
-                  <Text style={[styles.amountPillText, active && styles.amountPillTextActive]}>${val}</Text>
-                </Pressable>
-              )
-            })}
+      {/* Custom Buy / Test Amount Box + Safe Cap S_max */}
+      <View style={styles.calcBox}>
+        <View style={styles.calcTop}>
+          <Text style={styles.calcLabel}>Amount to buy / test (USD)</Text>
+          <Text
+            style={[
+              styles.smaxText,
+              {
+                color:
+                  verdict.veto || amount > (verdict.safeCapUsd || 0) ? Theme.warn : Theme.pos,
+              },
+            ]}
+          >
+            S_max: {verdict.veto ? '$0 (VETO)' : formatUsdCompact(verdict.safeCapUsd || 0)}
+          </Text>
+        </View>
+
+        <View style={styles.customInputRow}>
+          <View style={styles.usdInputWrap}>
+            <Text style={styles.usdPrefix}>$</Text>
+            <TextInput
+              value={customText}
+              onChangeText={setCustomText}
+              onSubmitEditing={submitCustomAmount}
+              keyboardType="number-pad"
+              returnKeyType="done"
+              maxLength={6}
+              style={styles.usdInput}
+            />
           </View>
+          <Pressable onPress={submitCustomAmount} style={styles.calcBtn}>
+            <Text style={styles.calcBtnText}>Calculate</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.pillsRow}>
+          {QUICK_AMOUNTS.map((val) => {
+            const active = val === amount
+            return (
+              <Pressable
+                key={val}
+                onPress={() => onChangeAmount(val)}
+                style={[styles.amountPill, active && styles.amountPillActive]}
+              >
+                <Text style={[styles.amountPillText, active && styles.amountPillTextActive]}>
+                  ${val}
+                </Text>
+              </Pressable>
+            )
+          })}
         </View>
 
         {exec && (
-          <View style={styles.feeStrip}>
+          <View style={styles.execSummary}>
             <Text style={styles.feeMain}>
-              Net Exit: <Text style={styles.feeHighlight}>${exec.netOutUsd.toFixed(2)}</Text>
+              Net Value: <Text style={styles.feeHighlight}>${exec.netOutUsd.toFixed(2)}</Text>
+              {estTokens ? ` (~${estTokens})` : ''}
             </Text>
             <Text style={styles.feeSub}>
-              {exec.lpFeeBps} bps LP (${exec.lpFeeUsd.toFixed(2)}) + {(exec.slippageBps / 100).toFixed(2)}% slip (${exec.slippageUsd.toFixed(2)})
+              {exec.lpFeeBps}bps LP + {(exec.slippageBps / 100).toFixed(2)}% slip
             </Text>
           </View>
         )}
       </View>
 
+      {/* 7D Pool Price Trajectory Micro-Bars */}
+      {verdict.sparkline7d && sampledBars.length > 0 && (
+        <View style={styles.sparkBox}>
+          <View style={styles.sparkTop}>
+            <Text style={styles.sparkTitle}>
+              7D Price ({verdict.sparkline7d.change7dPct >= 0 ? '+' : ''}
+              {verdict.sparkline7d.change7dPct}%)
+            </Text>
+            <Text style={styles.sparkRange}>
+              L: {formatTokenPrice(verdict.sparkline7d.low)} · H:{' '}
+              {formatTokenPrice(verdict.sparkline7d.high)}
+            </Text>
+          </View>
+          <View style={styles.barsRow}>
+            {sampledBars.map((ratio, idx) => (
+              <View
+                key={idx}
+                style={[
+                  styles.barCol,
+                  {
+                    height: Math.round(ratio * 32),
+                    backgroundColor:
+                      verdict.sparkline7d!.change7dPct >= 0 ? Theme.pos : Theme.neg,
+                    opacity: 0.45 + (idx / sampledBars.length) * 0.55,
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* 4-Row BigInt Slippage & Fee Ladder */}
+      {Array.isArray(verdict.slippageLadder) && verdict.slippageLadder.length > 0 && (
+        <View style={styles.ladderWrap}>
+          <View style={styles.ladderHead}>
+            <Text style={[styles.ladderHeadText, { width: 54 }]}>SIZE</Text>
+            <Text style={[styles.ladderHeadText, { flex: 1 }]}>NET VALUE</Text>
+            <Text style={[styles.ladderHeadText, { flex: 1 }]}>FEE + SLIP</Text>
+            <Text style={[styles.ladderHeadText, { width: 62, textAlign: 'center' }]}>GATE</Text>
+          </View>
+          {verdict.slippageLadder.map((row) => {
+            const tagColor =
+              row.status === 'SAFE'
+                ? Theme.pos
+                : row.status === 'WARN'
+                  ? Theme.warn
+                  : Theme.neg
+            const selected = row.inUsd === amount
+            return (
+              <Pressable
+                key={row.inUsd}
+                onPress={() => onChangeAmount(row.inUsd)}
+                style={[styles.ladderRow, selected && styles.ladderRowSelected]}
+              >
+                <Text style={[styles.ladderSize, { width: 54 }]}>${row.inUsd}</Text>
+                <Text style={[styles.ladderNet, { flex: 1 }]}>${row.netOutUsd.toFixed(2)}</Text>
+                <Text style={[styles.ladderSlip, { flex: 1 }]}>
+                  -{(row.totalCostBps / 100).toFixed(2)}%
+                </Text>
+                <View style={[styles.gateTag, { borderColor: tagColor, width: 62 }]}>
+                  <Text style={[styles.gateTagText, { color: tagColor }]}>
+                    {row.status === 'OVER_CAP' ? 'OVER CAP' : row.status}
+                  </Text>
+                </View>
+              </Pressable>
+            )
+          })}
+        </View>
+      )}
+
+      {/* Bicolor Order Flow Bar */}
+      <View style={styles.flowBox}>
+        <View style={styles.flowTop}>
+          <Text style={[styles.flowPct, { color: Theme.pos }]}>BUY {buyPct}%</Text>
+          <Text style={styles.flowMid}>24h DEX Pressure</Text>
+          <Text style={[styles.flowPct, { color: Theme.neg }]}>{sellPct}% SELL</Text>
+        </View>
+        <View style={styles.flowTrack}>
+          <View style={[styles.flowFillBuy, { width: `${Math.max(0, Math.min(100, buyPct))}%` }]} />
+        </View>
+      </View>
+
       {/* 3 Human Answers */}
       <View style={styles.answersList}>
         {verdict.answers.map((ans) => {
-          const dotColor = ans.status === 'GOOD' ? Theme.pos : ans.status === 'WARN' ? Theme.warn : Theme.neg
+          const dotColor =
+            ans.status === 'GOOD' ? Theme.pos : ans.status === 'WARN' ? Theme.warn : Theme.neg
           return (
             <View key={ans.id} style={styles.answerItem}>
               <View style={styles.answerHeader}>
@@ -109,51 +285,70 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
         })}
       </View>
 
-      {/* Seeker Verified Extended Note */}
       {seekerVerified && (
         <View style={styles.seekerRow}>
           <Text style={styles.seekerText}>
-            Seeker Verified: Top 10 concentration {verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'} · Flow {verdict.metrics.buyPct}% buy / {verdict.metrics.sellPct}% sell
+            Seeker Verified: Top 10 concentration{' '}
+            {verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'} · Flow{' '}
+            {buyPct}% buy / {sellPct}% sell
           </Text>
         </View>
       )}
 
-      {/* Expandable On-Chain Metrics */}
-      <Pressable onPress={() => setShowMetrics((v) => !v)} style={styles.metricsToggle}>
-        <Text style={styles.metricsToggleText}>
-          {showMetrics ? 'Hide CoinGecko Onchain Metrics ▲' : 'Inspect CoinGecko Onchain Metrics ▼'}
-        </Text>
-      </Pressable>
+      {/* 6-Cell Security & Depth Radar */}
+      <View style={styles.metricsGrid}>
+        <MetricCell
+          label="Pool Depth"
+          value={formatUsdCompact(verdict.metrics.executableReserveUsd)}
+        />
+        <MetricCell label="24h Vol" value={formatUsdCompact(verdict.metrics.volume24hUsd)} />
+        <MetricCell label="Pool Age" value={verdict.metrics.poolAgeLabel} />
+        <MetricCell
+          label="Top 10 Hold"
+          value={verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'}
+        />
+        <MetricCell label="Mint Auth" value={verdict.metrics.mintAuthority} />
+        <MetricCell label="Freeze Auth" value={verdict.metrics.freezeAuthority} />
+      </View>
 
-      {showMetrics && (
-        <View style={styles.metricsGrid}>
-          <MetricCell label="Active Pool Depth" value={formatUsdCompact(verdict.metrics.executableReserveUsd)} />
-          <MetricCell label="24h Volume" value={formatUsdCompact(verdict.metrics.volume24hUsd)} />
-          <MetricCell label="Pool Age" value={verdict.metrics.poolAgeLabel} />
-          <MetricCell label="Mint Auth" value={verdict.metrics.mintAuthority} />
-          <MetricCell label="Freeze Auth" value={verdict.metrics.freezeAuthority} />
-          <MetricCell
-            label="Top 10 Holders"
-            value={verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'}
-          />
+      {/* Recent DEX Swaps Tape */}
+      {Array.isArray(verdict.recentTrades) && verdict.recentTrades.length > 0 && (
+        <View style={styles.tapeSection}>
+          <Text style={styles.tapeHeader}>RECENT DEX SWAPS</Text>
+          {verdict.recentTrades.slice(0, 4).map((tr, i) => (
+            <View key={`${tr.txHash}-${i}`} style={styles.tapeRow}>
+              <Text
+                style={[
+                  styles.tapeKind,
+                  { color: tr.kind === 'BUY' ? Theme.pos : Theme.neg },
+                ]}
+              >
+                {tr.kind}
+              </Text>
+              <Text style={styles.tapeVol}>${tr.volumeUsd.toFixed(2)}</Text>
+              <Text style={styles.tapeMaker}>{tr.makerShort || ''}</Text>
+              {tr.solscanTxUrl && (
+                <Pressable onPress={() => WebBrowser.openBrowserAsync(tr.solscanTxUrl!)}>
+                  <Text style={styles.linkText}>Tx ↗</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
         </View>
       )}
 
-      {/* Clickable Official CoinGecko Attribution & Explorer Links */}
+      {/* Clean Explorer Links Row (Zero duplicate brand logos) */}
       <View style={styles.footerRow}>
-        <Pressable
-          onPress={() => WebBrowser.openBrowserAsync(verdict.links.coingeckoApi || COINGECKO_API_URL)}
-          style={styles.cgBadge}
-        >
-          <View style={styles.cgDot} />
-          <Text style={styles.attribution}>{verdict.attribution} ↗</Text>
-        </Pressable>
-
+        <Text style={styles.contractLabel}>
+          CA: {verdict.mint.slice(0, 6)}...{verdict.mint.slice(-4)}
+        </Text>
         <View style={styles.linkRow}>
+          <Pressable onPress={() => WebBrowser.openBrowserAsync(jupUrl)}>
+            <Text style={[styles.linkText, { color: Theme.pos }]}>Jupiter ↗</Text>
+          </Pressable>
           <Pressable onPress={() => WebBrowser.openBrowserAsync(verdict.links.solscan)}>
             <Text style={styles.linkText}>Solscan ↗</Text>
           </Pressable>
-          <Text style={styles.linkSep}>·</Text>
           <Pressable onPress={() => WebBrowser.openBrowserAsync(verdict.links.geckoTerminal)}>
             <Text style={styles.linkText}>Pool ↗</Text>
           </Pressable>
@@ -166,8 +361,12 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
 function MetricCell({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.metricCell}>
-      <Text style={styles.metricLabel}>{label}</Text>
-      <Text style={styles.metricValue}>{value}</Text>
+      <Text style={styles.metricLabel} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text style={styles.metricValue} numberOfLines={1}>
+        {value}
+      </Text>
     </View>
   )
 }
@@ -178,8 +377,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 12,
-    padding: 16,
-    gap: 14,
+    padding: 14,
+    gap: 12,
   },
   topRow: {
     flexDirection: 'row',
@@ -194,15 +393,15 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   tokenIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: Theme.bgElevated,
   },
   tokenFallback: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
@@ -216,7 +415,7 @@ const styles = StyleSheet.create({
   },
   tokenInfo: {
     flex: 1,
-    gap: 3,
+    gap: 2,
   },
   symbolRow: {
     flexDirection: 'row',
@@ -227,15 +426,15 @@ const styles = StyleSheet.create({
   symbol: {
     color: Theme.textPrimary,
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '900',
     letterSpacing: -0.3,
   },
   categoryPill: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
-    borderRadius: 6,
-    paddingHorizontal: 7,
+    borderRadius: 5,
+    paddingHorizontal: 6,
     paddingVertical: 2,
   },
   categoryText: {
@@ -245,13 +444,13 @@ const styles = StyleSheet.create({
   },
   name: {
     color: Theme.textSecondary,
-    fontSize: 12,
+    fontSize: 11.5,
   },
   priceRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 1,
+    gap: 7,
+    marginTop: 2,
   },
   price: {
     color: Theme.textPrimary,
@@ -259,56 +458,106 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   delta: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   scoreBox: {
-    width: 70,
-    height: 70,
-    borderRadius: 12,
-    borderWidth: 1.5,
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    borderWidth: 2,
     backgroundColor: Theme.bgElevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
   scoreNum: {
-    fontSize: 25,
-    fontWeight: '800',
-    lineHeight: 29,
+    fontSize: 22,
+    fontWeight: '900',
+    lineHeight: 25,
   },
   scoreTier: {
-    fontSize: 10,
+    fontSize: 8,
     fontWeight: '800',
-    letterSpacing: 0.7,
+    letterSpacing: 0.4,
   },
-  execSection: {
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
+  calcBox: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
     borderColor: Theme.borderSubtle,
-    paddingVertical: 10,
+    borderRadius: 10,
+    padding: 10,
     gap: 8,
   },
-  amountRow: {
+  calcTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  calcLabel: {
+    color: Theme.textSecondary,
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  smaxText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  customInputRow: {
+    flexDirection: 'row',
+    gap: 6,
+    alignItems: 'center',
+  },
+  usdInputWrap: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    backgroundColor: Theme.bgCanvas,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    height: 36,
   },
-  amountLabel: {
+  usdPrefix: {
     color: Theme.textSecondary,
-    fontSize: 12,
-    fontWeight: '500',
+    fontSize: 13,
+    fontWeight: '700',
+    marginRight: 4,
   },
-  amountPills: {
+  usdInput: {
+    flex: 1,
+    color: Theme.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+    paddingVertical: 0,
+  },
+  calcBtn: {
+    backgroundColor: Theme.bgSurface,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    borderRadius: 7,
+    height: 36,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calcBtnText: {
+    color: Theme.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pillsRow: {
     flexDirection: 'row',
     gap: 6,
   },
   amountPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    flex: 1,
+    paddingVertical: 6,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
-    backgroundColor: Theme.bgElevated,
+    backgroundColor: Theme.bgSurface,
+    alignItems: 'center',
   },
   amountPillActive: {
     borderColor: Theme.textPrimary,
@@ -316,20 +565,19 @@ const styles = StyleSheet.create({
   },
   amountPillText: {
     color: Theme.textSecondary,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
   },
   amountPillTextActive: {
     color: Theme.bgCanvas,
   },
-  feeStrip: {
+  execSummary: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: Theme.bgElevated,
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderColor: Theme.borderSubtle,
   },
   feeMain: {
     color: Theme.textSecondary,
@@ -342,24 +590,139 @@ const styles = StyleSheet.create({
   },
   feeSub: {
     color: Theme.textMuted,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  sparkBox: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 8,
+    padding: 10,
+    gap: 8,
+  },
+  sparkTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sparkTitle: {
+    color: Theme.textSecondary,
     fontSize: 11,
-    fontWeight: '500',
+    fontWeight: '700',
+  },
+  sparkRange: {
+    color: Theme.textMuted,
+    fontSize: 10,
+  },
+  barsRow: {
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 3,
+  },
+  barCol: {
+    flex: 1,
+    borderRadius: 2,
+  },
+  ladderWrap: {
+    gap: 4,
+  },
+  ladderHead: {
+    flexDirection: 'row',
+    paddingHorizontal: 8,
+    paddingBottom: 2,
+  },
+  ladderHeadText: {
+    color: Theme.textMuted,
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  ladderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+  },
+  ladderRowSelected: {
+    borderColor: Theme.textPrimary,
+  },
+  ladderSize: {
+    color: Theme.textPrimary,
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  ladderNet: {
+    color: Theme.textPrimary,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  ladderSlip: {
+    color: Theme.textSecondary,
+    fontSize: 11,
+  },
+  gateTag: {
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingVertical: 2,
+    alignItems: 'center',
+  },
+  gateTagText: {
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  flowBox: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 8,
+    padding: 9,
+    gap: 5,
+  },
+  flowTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  flowPct: {
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  flowMid: {
+    color: Theme.textMuted,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  flowTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.neg,
+    overflow: 'hidden',
+  },
+  flowFillBuy: {
+    height: '100%',
+    backgroundColor: Theme.pos,
   },
   answersList: {
-    gap: 10,
+    gap: 8,
   },
   answerItem: {
     backgroundColor: Theme.bgElevated,
     borderRadius: 8,
-    padding: 12,
-    gap: 4,
+    padding: 10,
+    gap: 3,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
   },
   answerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   dot: {
     width: 7,
@@ -368,57 +731,84 @@ const styles = StyleSheet.create({
   },
   answerQuestion: {
     color: Theme.textPrimary,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   answerText: {
     color: Theme.textSecondary,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12,
+    lineHeight: 17,
   },
   seekerRow: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    padding: 10,
+    padding: 9,
   },
   seekerText: {
     color: Theme.textPrimary,
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '500',
-  },
-  metricsToggle: {
-    alignItems: 'center',
-    paddingVertical: 4,
-  },
-  metricsToggleText: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
   },
   metricsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 6,
   },
   metricCell: {
-    width: '48%',
+    width: '31.8%',
     backgroundColor: Theme.bgElevated,
-    borderRadius: 8,
-    padding: 10,
+    borderRadius: 7,
+    padding: 8,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
   },
   metricLabel: {
     color: Theme.textMuted,
-    fontSize: 11,
+    fontSize: 9.5,
   },
   metricValue: {
     color: Theme.textPrimary,
-    fontSize: 13,
+    fontSize: 11.5,
     fontWeight: '700',
     marginTop: 2,
+  },
+  tapeSection: {
+    gap: 5,
+  },
+  tapeHeader: {
+    color: Theme.textMuted,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  tapeRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+  },
+  tapeKind: {
+    fontSize: 11,
+    fontWeight: '800',
+    width: 40,
+  },
+  tapeVol: {
+    color: Theme.textPrimary,
+    fontSize: 11,
+    fontWeight: '700',
+    flex: 1,
+  },
+  tapeMaker: {
+    color: Theme.textMuted,
+    fontSize: 10.5,
+    marginRight: 10,
   },
   footerRow: {
     flexDirection: 'row',
@@ -427,38 +817,20 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,
-    gap: 8,
   },
-  cgBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  cgDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: Theme.pos,
-  },
-  attribution: {
-    color: Theme.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-    textDecorationLine: 'underline',
+  contractLabel: {
+    color: Theme.textMuted,
+    fontSize: 10.5,
   },
   linkRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 10,
   },
   linkText: {
     color: Theme.textSecondary,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
     textDecorationLine: 'underline',
-  },
-  linkSep: {
-    color: Theme.textMuted,
-    fontSize: 11,
   },
 })

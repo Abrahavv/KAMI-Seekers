@@ -17,3 +17,9 @@ export function tierColor(tier: 'GREEN' | 'YELLOW' | 'RED'): string {
   if (tier === 'YELLOW') return Theme.warn
   return Theme.neg
 }
+
+export function tierActionLabel(tier: 'GREEN' | 'YELLOW' | 'RED'): string {
+  if (tier === 'GREEN') return 'SAFE'
+  if (tier === 'YELLOW') return 'WARN'
+  return 'NO TRADE'
+}

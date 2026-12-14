@@ -1,9 +1,10 @@
-import { JUDGE_PRESETS, COINGECKO_API_URL } from '../lib/catalog.mjs';
+import { JUDGE_PRESETS, COINGECKO_API_URL, ASSET_BY_MINT } from '../lib/catalog.mjs';
+import { fetchLiveSolanaMarket } from '../lib/coingecko.mjs';
 import { checkRateLimit } from '../lib/rateLimit.mjs';
 import { applyApiHeaders } from '../lib/httpSecurity.mjs';
 
 export default async function handler(req, res) {
-  applyApiHeaders(res, 'public, max-age=60, s-maxage=300');
+  applyApiHeaders(res, 'public, max-age=30, s-maxage=45, stale-while-revalidate=90');
 
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -24,9 +25,32 @@ export default async function handler(req, res) {
     return;
   }
 
+  let liveByMint = {};
+  let spotByRef = {};
+  try {
+    const live = await fetchLiveSolanaMarket();
+    liveByMint = live.onchainByMint || {};
+    spotByRef = live.spot || {};
+  } catch {}
+
+  const enrichedPresets = JUDGE_PRESETS.map((p) => {
+    const cat = ASSET_BY_MINT[p.query] || null;
+    const oc = liveByMint[p.query] || null;
+    const sp = cat?.refId ? spotByRef[cat.refId] : null;
+    return {
+      ...p,
+      imageUrl: oc?.imageUrl || cat?.fallbackIcon || null,
+      priceUsd: oc?.dexPriceUsd ?? sp?.usd ?? null,
+      change24hPct: sp?.usd_24h_change != null
+        ? Number(Number(sp.usd_24h_change).toFixed(2))
+        : (oc?.topPool?.priceChange24h ?? null),
+      reserveUsd: oc?.totalReserveUsd ?? null
+    };
+  });
+
   res.statusCode = 200;
   res.end(JSON.stringify({
-    presets: JUDGE_PRESETS,
+    presets: enrichedPresets,
     coingeckoApiUrl: COINGECKO_API_URL,
     attribution: 'Data powered by CoinGecko API'
   }));

@@ -8,7 +8,7 @@ import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useNetwork } from '@/features/network/use-network'
 import { Theme } from '@/constants/theme'
 import { KamiVerdict } from '../types'
-import { requestKamiAttestation } from '../api'
+import { buildJupiterSwapUrl, formatTokenQty, requestKamiAttestation } from '../api'
 import { buildKamiMemoText } from '../seeker'
 
 interface Props {
@@ -34,6 +34,12 @@ export function AntiImpulseButton({ verdict }: Props) {
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const elapsedRef = useRef(0)
+
+  const jupUrl = verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint)
+  const estTokens =
+    verdict.priceUsd && verdict.priceUsd > 0 && verdict.execution
+      ? formatTokenQty(verdict.execution.netOutUsd / verdict.priceUsd)
+      : null
 
   useEffect(() => {
     setUnlocked(!isRed && !isVeto)
@@ -104,22 +110,22 @@ export function AntiImpulseButton({ verdict }: Props) {
     setSigning(true)
 
     try {
-      // 1. Server-enforced pre-sign attestation gate (HTTP 403 on veto or locked RED token)
       const attest = await requestKamiAttestation(verdict.mint, verdict.amountUsd, unlocked)
       if (attest.status === 403 || !attest.data.allowed) {
         throw new Error(attest.data.error || 'Blocked by KAMI HTTP 403 Risk Gate')
       }
 
-      // 2. Connect MWA wallet (Fake Wallet on Devnet or Seed Vault on Seeker)
       const activeAccount = account ?? (await connect())
       const payerKey = activeAccount.publicKey
 
-      // 3. Auto-airdrop Devnet SOL if Judge's Fake Wallet is brand new (0 SOL)
       if (selectedNetwork.id === 'solana:devnet') {
         try {
           const bal = await connection.getBalance(payerKey, 'confirmed')
           if (bal < MIN_DEVNET_LAMPORTS) {
-            const dropSig = await connection.requestAirdrop(payerKey, Math.round(0.1 * LAMPORTS_PER_SOL))
+            const dropSig = await connection.requestAirdrop(
+              payerKey,
+              Math.round(0.1 * LAMPORTS_PER_SOL),
+            )
             const bh = await connection.getLatestBlockhash('confirmed')
             await connection.confirmTransaction({ signature: dropSig, ...bh }, 'confirmed')
           }
@@ -128,7 +134,6 @@ export function AntiImpulseButton({ verdict }: Props) {
         }
       }
 
-      // 4. Build & sign canonical SHA-256 attested Solana Memo transaction
       const {
         context: { slot: minContextSlot },
         value: latestBlockhash,
@@ -160,9 +165,9 @@ export function AntiImpulseButton({ verdict }: Props) {
     return (
       <View style={styles.wrap}>
         <View style={styles.vetoBox}>
-          <Text style={styles.vetoTitle}>FAIL-CLOSED VETO · SIGNING HARD-LOCKED</Text>
+          <Text style={styles.vetoTitle}>FAIL-CLOSED VETO · EXECUTION BLOCKED</Text>
           <Text style={styles.vetoSub}>
-            Server gate ({verdict.vetoCode || 'VETO'}) blocks on-chain attestation for dead or unverified pools.
+            Server gate ({verdict.vetoCode || 'VETO'}) blocks dead or unverified pools.
           </Text>
           <Pressable onPress={handleTest403Gate} style={styles.testGateBtn}>
             <Text style={styles.testGateText}>Verify Server HTTP 403 Gate →</Text>
@@ -182,7 +187,7 @@ export function AntiImpulseButton({ verdict }: Props) {
           <Text style={styles.lockBtnText}>
             {holdProgress > 0
               ? `Anti-Impulse Lock: Hold (${Math.ceil((HOLD_MS - holdProgress * HOLD_MS) / 1000)}s)...`
-              : 'HIGH RISK · Hold 3s to Unlock Signing'}
+              : 'HIGH RISK · Hold 3s to Unlock Jupiter & Stamp'}
           </Text>
         </Pressable>
         <View style={styles.lockFooter}>
@@ -198,12 +203,26 @@ export function AntiImpulseButton({ verdict }: Props) {
 
   return (
     <View style={styles.wrap}>
+      {/* Direct Jupiter Swap Button for User's Custom USD Amount */}
+      <Pressable
+        onPress={() => WebBrowser.openBrowserAsync(jupUrl)}
+        style={[styles.jupBtn, isRed && styles.jupBtnRisk]}
+      >
+        <Text style={[styles.jupBtnText, isRed && { color: Theme.textSecondary }]}>
+          Buy ${verdict.amountUsd} {verdict.symbol} on Jupiter
+          {estTokens ? ` (~${estTokens} ${verdict.symbol})` : ''} ↗
+        </Text>
+      </Pressable>
+
+      {/* On-Chain MWA Attested Memo Stamp */}
       <Pressable onPress={handleSignStamp} disabled={signing} style={styles.signBtn}>
         {signing ? (
           <ActivityIndicator color={Theme.bgCanvas} />
         ) : (
           <Text style={styles.signBtnText}>
-            {account ? 'Sign KAMI Audit Stamp on Solana' : 'Connect Wallet & Sign Audit Stamp'}
+            {account
+              ? `Sign $${verdict.amountUsd} KAMI Audit Stamp on Solana`
+              : `Connect Wallet & Sign $${verdict.amountUsd} Audit Stamp`}
           </Text>
         )}
       </Pressable>
@@ -284,7 +303,7 @@ const styles = StyleSheet.create({
   },
   lockBtnText: {
     color: Theme.neg,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '800',
   },
   lockFooter: {
@@ -309,16 +328,33 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
   },
+  jupBtn: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.pos,
+    borderRadius: 10,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jupBtnRisk: {
+    borderColor: Theme.borderStrong,
+  },
+  jupBtnText: {
+    color: Theme.textPrimary,
+    fontSize: 13,
+    fontWeight: '800',
+  },
   signBtn: {
     backgroundColor: Theme.textPrimary,
     borderRadius: 10,
-    paddingVertical: 15,
+    paddingVertical: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   signBtnText: {
     color: Theme.bgCanvas,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '800',
   },
   receiptBox: {

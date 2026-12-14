@@ -10,18 +10,29 @@ import {
   View,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
+import { Image } from 'expo-image'
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Haptics from 'expo-haptics'
 import * as Linking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
 import Clipboard from '@react-native-clipboard/clipboard'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useNetwork } from '@/features/network/use-network'
-import { Theme } from '@/constants/theme'
-import { AuditAmount, KamiTabMode, KamiVerdict } from '@/features/kami/types'
+import { Theme, tierColor } from '@/constants/theme'
+import {
+  AuditAmount,
+  JudgePreset,
+  KamiTabMode,
+  KamiVerdict,
+  RecentScanItem,
+} from '@/features/kami/types'
 import {
   COINGECKO_API_URL,
   DEFAULT_PRESETS,
   fetchKamiAudit,
+  fetchKamiPresets,
+  formatTokenPrice,
+  formatUsdCompact,
   parseSharedInput,
 } from '@/features/kami/api'
 import { checkSeekerGenesisToken } from '@/features/kami/seeker'
@@ -30,6 +41,12 @@ import { SafeAlternativeCard } from '@/features/kami/components/SafeAlternativeC
 import { AntiImpulseButton } from '@/features/kami/components/AntiImpulseButton'
 import { QrScannerModal } from '@/features/kami/components/QrScannerModal'
 import { WalletPnlView } from '@/features/kami/components/WalletPnlView'
+
+const RECENT_SCANS_KEY = 'kami:recent-scans:v1'
+
+const TARGETSFI_LOGO = require('@/assets/images/targetsfi-logo.png')
+const COINGECKO_LOGO = require('@/assets/images/coingecko-logo.svg')
+const SOLANA_LOGO = require('@/assets/images/solana-logo.svg')
 
 function shortPubkey(pk: string): string {
   return `${pk.slice(0, 4)}...${pk.slice(-4)}`
@@ -42,6 +59,8 @@ export default function KamiHomeScreen() {
   const [tabMode, setTabMode] = useState<KamiTabMode>('scanner')
   const [query, setQuery] = useState('')
   const [amount, setAmount] = useState<AuditAmount>(100)
+  const [presets, setPresets] = useState<JudgePreset[]>(DEFAULT_PRESETS)
+  const [recentScans, setRecentScans] = useState<RecentScanItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [verdict, setVerdict] = useState<KamiVerdict | null>(null)
@@ -52,8 +71,18 @@ export default function KamiHomeScreen() {
   const abortRef = useRef<AbortController | null>(null)
   const reqSeqRef = useRef(0)
 
-  // Cleanup any in-flight audit request on unmount
+  // Boot live presets & persisted recent scans
   useEffect(() => {
+    fetchKamiPresets().then(setPresets).catch(() => {})
+    AsyncStorage.getItem(RECENT_SCANS_KEY)
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw)
+          if (Array.isArray(parsed)) setRecentScans(parsed.slice(0, 5))
+        }
+      })
+      .catch(() => {})
+
     return () => abortRef.current?.abort()
   }, [])
 
@@ -72,6 +101,17 @@ export default function KamiHomeScreen() {
     }
   }, [account?.publicKey])
 
+  const persistRecentScan = useCallback((v: KamiVerdict) => {
+    setRecentScans((prev) => {
+      const next: RecentScanItem[] = [
+        { mint: v.mint, symbol: v.symbol, score: v.score, tier: v.tier },
+        ...prev.filter((item) => item.mint !== v.mint),
+      ].slice(0, 5)
+      AsyncStorage.setItem(RECENT_SCANS_KEY, JSON.stringify(next)).catch(() => {})
+      return next
+    })
+  }, [])
+
   const runAudit = useCallback(
     async (rawInput: string, targetAmount: AuditAmount = amount) => {
       const cleaned = parseSharedInput(rawInput)
@@ -81,10 +121,9 @@ export default function KamiHomeScreen() {
       }
       Keyboard.dismiss()
       setTabMode('scanner')
-      setQuery(rawInput)
+      if (cleaned.length < 28) setQuery(rawInput)
       setError(null)
 
-      // Cancel previous in-flight request to prevent race-condition overwrites
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
@@ -95,6 +134,8 @@ export default function KamiHomeScreen() {
         const res = await fetchKamiAudit(cleaned, targetAmount, controller.signal)
         if (seq !== reqSeqRef.current) return
         setVerdict(res)
+        setQuery(`${res.symbol} (${res.mint.slice(0, 4)}...${res.mint.slice(-4)})`)
+        persistRecentScan(res)
 
         if (res.tier === 'RED') {
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)
@@ -117,7 +158,7 @@ export default function KamiHomeScreen() {
         }
       }
     },
-    [amount],
+    [amount, persistRecentScan],
   )
 
   // Listen for incoming deep links (kami://audit?q=...) or shared URLs
@@ -184,23 +225,37 @@ export default function KamiHomeScreen() {
     }
   }
 
+  function handleCheckSubmit() {
+    const trimmed = query.trim()
+    if (verdict && trimmed.startsWith(`${verdict.symbol} (`)) {
+      runAudit(verdict.mint, amount)
+      return
+    }
+    runAudit(trimmed, amount)
+  }
+
   const connectedPubkey = account ? account.publicKey.toBase58() : null
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {/* Top Bar: Brand + Network + MWA Wallet */}
+        {/* Clean Single-Logo Header: TargetsFi + KAMI + Wallet */}
         <View style={styles.header}>
-          <View>
-            <View style={styles.brandRow}>
-              <Text style={styles.brand}>KAMI</Text>
-              {seekerVerified && (
-                <View style={styles.sgtBadge}>
-                  <Text style={styles.sgtBadgeText}>Seeker Verified</Text>
-                </View>
-              )}
+          <View style={styles.brandLeft}>
+            <View style={styles.logoWrap}>
+              <Image source={TARGETSFI_LOGO} style={styles.brandLogo} contentFit="contain" />
             </View>
-            <Text style={styles.tagline}>Scan before you buy on Solana</Text>
+            <View>
+              <View style={styles.brandRow}>
+                <Text style={styles.brand}>KAMI</Text>
+                {seekerVerified && (
+                  <View style={styles.sgtBadge}>
+                    <Text style={styles.sgtBadgeText}>Seeker Verified</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.tagline}>by TargetsFi · Pre-Trade & Wallet Firewall</Text>
+            </View>
           </View>
 
           <View style={styles.headerActions}>
@@ -215,7 +270,7 @@ export default function KamiHomeScreen() {
           </View>
         </View>
 
-        {/* Minimal 2-Mode Switch: Token Scanner | Wallet PnL */}
+        {/* 2-Mode Switch: Token Scanner | Wallet Portfolio */}
         <View style={styles.modeSwitch}>
           <Pressable
             onPress={() => setTabMode('scanner')}
@@ -230,7 +285,7 @@ export default function KamiHomeScreen() {
             style={[styles.modeTab, tabMode === 'wallet' && styles.modeTabActive]}
           >
             <Text style={[styles.modeTabText, tabMode === 'wallet' && styles.modeTabTextActive]}>
-              Wallet PnL
+              Wallet Portfolio
             </Text>
           </Pressable>
         </View>
@@ -238,17 +293,19 @@ export default function KamiHomeScreen() {
         {tabMode === 'wallet' ? (
           <WalletPnlView
             connectedWallet={connectedPubkey}
+            amount={amount}
+            onChangeAmount={(nextAmt) => setAmount(nextAmt)}
             onAuditToken={(mint) => runAudit(mint, amount)}
           />
         ) : (
           <>
-            {/* Single Search Input + Native Mobile Actions (QR & Paste) */}
+            {/* Search Input + Native Mobile Actions + Recent Scans */}
             <View style={styles.searchCard}>
               <TextInput
                 value={query}
                 onChangeText={setQuery}
-                onSubmitEditing={() => runAudit(query, amount)}
-                placeholder='Try "gold", "dollar", "SKR" or paste link...'
+                onSubmitEditing={handleCheckSubmit}
+                placeholder='Paste Solana CA, DexScreener link, or "gold", "SKR"...'
                 placeholderTextColor={Theme.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -256,8 +313,8 @@ export default function KamiHomeScreen() {
                 style={styles.input}
               />
               <View style={styles.actionRow}>
-                <Pressable onPress={() => runAudit(query, amount)} style={styles.auditBtn}>
-                  <Text style={styles.auditBtnText}>Check Token</Text>
+                <Pressable onPress={handleCheckSubmit} style={styles.auditBtn}>
+                  <Text style={styles.auditBtnText}>Audit Token</Text>
                 </Pressable>
                 <Pressable onPress={() => setQrVisible(true)} style={styles.iconBtn}>
                   <Text style={styles.iconBtnText}>Scan QR</Text>
@@ -266,39 +323,53 @@ export default function KamiHomeScreen() {
                   <Text style={styles.iconBtnText}>Paste</Text>
                 </Pressable>
               </View>
+
+              {recentScans.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.recentStrip}
+                >
+                  {recentScans.map((item) => (
+                    <Pressable
+                      key={item.mint}
+                      onPress={() => runAudit(item.mint, amount)}
+                      style={styles.recentPill}
+                    >
+                      <View
+                        style={[styles.recentDot, { backgroundColor: tierColor(item.tier) }]}
+                      />
+                      <Text style={styles.recentText}>
+                        {item.symbol} · {item.score}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              )}
             </View>
 
-            {/* 4 Instant 1-Tap Presets */}
+            {/* 4 Live Market Intelligence Presets */}
             <View style={styles.presetsSection}>
-              <Text style={styles.sectionLabel}>INSTANT LIVE CHECKS</Text>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionLabel}>LIVE MARKET INTELLIGENCE</Text>
+                <Text style={styles.sectionHint}>Tap to audit</Text>
+              </View>
               <View style={styles.presetsGrid}>
-                {DEFAULT_PRESETS.map((preset) => (
-                  <Pressable
+                {presets.map((preset) => (
+                  <PresetCard
                     key={preset.id}
+                    preset={preset}
                     onPress={() => runAudit(preset.query, amount)}
-                    style={styles.presetChip}
-                  >
-                    <View style={styles.presetTop}>
-                      <View
-                        style={[
-                          styles.presetDot,
-                          { backgroundColor: preset.expectedTier === 'RED' ? Theme.neg : Theme.pos },
-                        ]}
-                      />
-                      <Text style={styles.presetLabel}>{preset.label}</Text>
-                    </View>
-                    <Text style={styles.presetSub}>{preset.subtitle}</Text>
-                  </Pressable>
+                  />
                 ))}
               </View>
             </View>
 
-            {/* Loading / Error */}
             {loading && (
               <View style={styles.stateBox}>
                 <ActivityIndicator color={Theme.textPrimary} />
                 <Text style={styles.stateText}>
-                  Auditing live liquidity, holders & security via CoinGecko...
+                  Auditing live CoinGecko liquidity, S_max ladder, holders & DEX tape...
                 </Text>
               </View>
             )}
@@ -309,7 +380,6 @@ export default function KamiHomeScreen() {
               </View>
             )}
 
-            {/* Live Verdict + Safe Alternative + Anti-Impulse MWA Sign */}
             {verdict && !loading && (
               <View style={styles.verdictStack}>
                 <VerdictCard
@@ -321,6 +391,7 @@ export default function KamiHomeScreen() {
                 {verdict.safeAlternative && (
                   <SafeAlternativeCard
                     alternative={verdict.safeAlternative}
+                    amount={amount}
                     onSelect={(mint) => runAudit(mint, amount)}
                   />
                 )}
@@ -330,16 +401,22 @@ export default function KamiHomeScreen() {
           </>
         )}
 
-        {/* Clickable Official CoinGecko Attribution Footer */}
-        <Pressable
-          onPress={() => WebBrowser.openBrowserAsync(COINGECKO_API_URL)}
-          style={styles.footer}
-        >
-          <View style={styles.footerDot} />
-          <Text style={styles.footerText}>
-            Data powered by CoinGecko API ↗ · Built for Solana Seeker
-          </Text>
-        </Pressable>
+        {/* ONE Single Unified Brand Footer (CoinGecko wordmark once + Solana wordmark once) */}
+        <View style={styles.unifiedFooter}>
+          <Pressable
+            onPress={() => WebBrowser.openBrowserAsync(COINGECKO_API_URL)}
+            style={styles.footerBrand}
+          >
+            <Text style={styles.footerLabel}>Data by</Text>
+            <Image source={COINGECKO_LOGO} style={styles.cgLogo} contentFit="contain" />
+            <Text style={styles.footerLabel}>↗</Text>
+          </Pressable>
+
+          <View style={styles.footerBrand}>
+            <Text style={styles.footerLabel}>Built on</Text>
+            <Image source={SOLANA_LOGO} style={styles.solLogo} contentFit="contain" />
+          </View>
+        </View>
       </ScrollView>
 
       <QrScannerModal
@@ -354,55 +431,101 @@ export default function KamiHomeScreen() {
   )
 }
 
+function PresetCard({ preset, onPress }: { preset: JudgePreset; onPress: () => void }) {
+  const [imgErr, setImgErr] = useState(false)
+  const isRed = preset.expectedTier === 'RED'
+  const subText =
+    preset.priceUsd != null
+      ? `${formatTokenPrice(preset.priceUsd)} · TVL ${formatUsdCompact(preset.reserveUsd || 0)}`
+      : preset.subtitle
+
+  return (
+    <Pressable onPress={onPress} style={styles.presetChip}>
+      {preset.imageUrl && !imgErr ? (
+        <Image
+          source={{ uri: preset.imageUrl }}
+          style={styles.presetIcon}
+          contentFit="cover"
+          onError={() => setImgErr(true)}
+        />
+      ) : (
+        <View
+          style={[
+            styles.presetFallback,
+            { borderColor: isRed ? Theme.neg : Theme.borderStrong },
+          ]}
+        >
+          <Text
+            style={[styles.presetFallbackText, { color: isRed ? Theme.neg : Theme.textPrimary }]}
+          >
+            {isRed ? '!' : preset.label.slice(0, 2)}
+          </Text>
+        </View>
+      )}
+
+      <View style={{ flex: 1 }}>
+        <View style={styles.presetTop}>
+          <View style={styles.presetNameWrap}>
+            <View
+              style={[styles.presetDot, { backgroundColor: isRed ? Theme.neg : Theme.pos }]}
+            />
+            <Text style={styles.presetLabel} numberOfLines={1}>
+              {preset.label}
+            </Text>
+          </View>
+          {preset.change24hPct != null && (
+            <Text
+              style={[
+                styles.presetChg,
+                { color: preset.change24hPct >= 0 ? Theme.pos : Theme.neg },
+              ]}
+            >
+              {preset.change24hPct >= 0 ? '+' : ''}
+              {preset.change24hPct}%
+            </Text>
+          )}
+        </View>
+        <Text style={styles.presetSub} numberOfLines={1}>
+          {subText}
+        </Text>
+      </View>
+    </Pressable>
+  )
+}
+
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: Theme.bgCanvas,
-  },
-  scroll: {
-    padding: 16,
-    gap: 14,
-    paddingBottom: 40,
-  },
+  safe: { flex: 1, backgroundColor: Theme.bgCanvas },
+  scroll: { padding: 14, gap: 12, paddingBottom: 36 },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
   },
-  brandRow: {
-    flexDirection: 'row',
+  brandLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  logoWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
   },
-  brand: {
-    color: Theme.textPrimary,
-    fontSize: 24,
-    fontWeight: '900',
-    letterSpacing: 1.5,
-  },
+  brandLogo: { width: 24, height: 24, borderRadius: 5 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  brand: { color: Theme.textPrimary, fontSize: 20, fontWeight: '900', letterSpacing: 1.4 },
   sgtBadge: {
     borderWidth: 1,
     borderColor: Theme.pos,
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
   },
-  sgtBadgeText: {
-    color: Theme.pos,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  tagline: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    marginTop: 2,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
+  sgtBadgeText: { color: Theme.pos, fontSize: 9.5, fontWeight: '800' },
+  tagline: { color: Theme.textSecondary, fontSize: 11, marginTop: 2 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   netPill: {
     borderWidth: 1,
     borderColor: Theme.borderStrong,
@@ -411,140 +534,115 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  netPillText: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
-  },
+  netPillText: { color: Theme.textSecondary, fontSize: 11.5, fontWeight: '700' },
   walletPill: {
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 7,
   },
-  walletPillText: {
-    color: Theme.bgCanvas,
-    fontSize: 12,
-    fontWeight: '800',
-  },
+  walletPillText: { color: Theme.bgCanvas, fontSize: 11.5, fontWeight: '800' },
   modeSwitch: {
     flexDirection: 'row',
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 10,
-    padding: 4,
+    padding: 3,
     gap: 4,
   },
-  modeTab: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 7,
-    alignItems: 'center',
-  },
+  modeTab: { flex: 1, paddingVertical: 8, borderRadius: 7, alignItems: 'center' },
   modeTabActive: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
   },
-  modeTabText: {
-    color: Theme.textSecondary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  modeTabTextActive: {
-    color: Theme.textPrimary,
-  },
+  modeTabText: { color: Theme.textSecondary, fontSize: 12, fontWeight: '700' },
+  modeTabTextActive: { color: Theme.textPrimary },
   searchCard: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 12,
     padding: 12,
-    gap: 10,
+    gap: 9,
   },
   input: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
     color: Theme.textPrimary,
-    fontSize: 14,
+    fontSize: 13,
   },
-  actionRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
+  actionRow: { flexDirection: 'row', gap: 7 },
   auditBtn: {
     flex: 1,
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
-    paddingVertical: 11,
+    paddingVertical: 10,
     alignItems: 'center',
   },
-  auditBtnText: {
-    color: Theme.bgCanvas,
-    fontSize: 13,
-    fontWeight: '800',
-  },
+  auditBtnText: { color: Theme.bgCanvas, fontSize: 12.5, fontWeight: '800' },
   iconBtn: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     alignItems: 'center',
   },
-  iconBtnText: {
-    color: Theme.textPrimary,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  presetsSection: {
-    gap: 8,
-  },
-  sectionLabel: {
-    color: Theme.textMuted,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1,
-  },
-  presetsGrid: {
+  iconBtnText: { color: Theme.textPrimary, fontSize: 12, fontWeight: '700' },
+  recentStrip: { flexDirection: 'row', gap: 6, paddingTop: 2 },
+  recentPill: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
+  recentDot: { width: 6, height: 6, borderRadius: 3 },
+  recentText: { color: Theme.textSecondary, fontSize: 10.5, fontWeight: '700' },
+  presetsSection: { gap: 7 },
+  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sectionLabel: { color: Theme.textMuted, fontSize: 10, fontWeight: '700', letterSpacing: 0.9 },
+  sectionHint: { color: Theme.textMuted, fontSize: 10 },
+  presetsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   presetChip: {
     width: '48.5%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
     borderRadius: 10,
-    padding: 11,
-    gap: 3,
+    padding: 10,
   },
-  presetTop: {
-    flexDirection: 'row',
+  presetIcon: { width: 28, height: 28, borderRadius: 14, backgroundColor: Theme.bgElevated },
+  presetFallback: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
   },
-  presetDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  presetLabel: {
-    color: Theme.textPrimary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  presetSub: {
-    color: Theme.textSecondary,
-    fontSize: 11,
-  },
+  presetFallbackText: { fontSize: 11, fontWeight: '800' },
+  presetTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 },
+  presetNameWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
+  presetDot: { width: 6, height: 6, borderRadius: 3 },
+  presetLabel: { color: Theme.textPrimary, fontSize: 12, fontWeight: '800' },
+  presetChg: { fontSize: 10, fontWeight: '700' },
+  presetSub: { color: Theme.textSecondary, fontSize: 10, marginTop: 2 },
   stateBox: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
@@ -554,43 +652,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  stateText: {
-    color: Theme.textSecondary,
-    fontSize: 13,
-    textAlign: 'center',
-  },
+  stateText: { color: Theme.textSecondary, fontSize: 12.5, textAlign: 'center' },
   errorBox: {
     backgroundColor: Theme.bgSurface,
     borderWidth: 1,
     borderColor: Theme.neg,
     borderRadius: 10,
-    padding: 12,
+    padding: 11,
   },
-  errorText: {
-    color: Theme.neg,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  verdictStack: {
-    gap: 12,
-  },
-  footer: {
+  errorText: { color: Theme.neg, fontSize: 12.5, fontWeight: '600' },
+  verdictStack: { gap: 11 },
+  unifiedFooter: {
     flexDirection: 'row',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 6,
     paddingTop: 10,
+    marginTop: 4,
+    borderTopWidth: 1,
+    borderColor: Theme.borderSubtle,
   },
-  footerDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: Theme.pos,
-  },
-  footerText: {
-    color: Theme.textSecondary,
-    fontSize: 11,
-    fontWeight: '600',
-    textDecorationLine: 'underline',
-  },
+  footerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  footerLabel: { color: Theme.textSecondary, fontSize: 10.5, fontWeight: '600' },
+  cgLogo: { width: 70, height: 15 },
+  solLogo: { width: 56, height: 11 },
 })

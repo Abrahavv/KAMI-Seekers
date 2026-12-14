@@ -11,21 +11,26 @@ const BASE58_ANYWHERE_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/g
 const POOL_URL_HINT_RE = /(?:dexscreener\.com\/solana\/|geckoterminal\.com\/solana\/pools\/)/i
 
 export const COINGECKO_API_URL = 'https://www.coingecko.com/en/api'
+export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+export const SOL_MINT = 'So11111111111111111111111111111111111111112'
 
 export const DEFAULT_PRESETS: JudgePreset[] = [
   {
     id: 'usdc',
     label: 'USDC',
     subtitle: 'Digital Dollar',
-    query: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    query: USDC_MINT,
     expectedTier: 'GREEN',
+    imageUrl: 'https://coin-images.coingecko.com/coins/images/6319/large/usdc.png',
   },
   {
     id: 'gldx',
-    label: 'Gold (GLDx)',
-    subtitle: 'Tokenized RWA',
+    label: 'GLDx',
+    subtitle: 'Tokenized Gold',
     query: 'Xsv9hRk1z5ystj9MhnA7Lq4vjSsLwzL2nxrwmwtD3re',
     expectedTier: 'GREEN',
+    imageUrl:
+      'https://coin-images.coingecko.com/coins/images/66699/large/Ticker_GLD__Company_Name_Gold__size_200x200_2x.png?1750267259',
   },
   {
     id: 'skr',
@@ -33,20 +38,34 @@ export const DEFAULT_PRESETS: JudgePreset[] = [
     subtitle: 'Seeker Token',
     query: 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3',
     expectedTier: 'GREEN',
+    imageUrl: 'https://coin-images.coingecko.com/coins/images/70974/large/seeker-logo.jpg?1764922774',
   },
   {
     id: 'risk',
     label: 'Risk Demo',
-    subtitle: 'Low-Liq Trap',
+    subtitle: 'Live Thin Pool',
     query: 'risk-demo',
     expectedTier: 'RED',
+    imageUrl: null,
   },
 ]
+
+export function buildJupiterSwapUrl(mint: string): string {
+  if (mint === USDC_MINT) {
+    return `https://jup.ag/swap/${SOL_MINT}-${USDC_MINT}`
+  }
+  return `https://jup.ag/swap/${USDC_MINT}-${mint}`
+}
+
+export function sanitizeUsdAmount(raw: number | string, fallback = 100): number {
+  const n = Math.round(Number(raw))
+  if (!Number.isFinite(n) || n < 1 || n > 100_000) return fallback
+  return n
+}
 
 export function parseSharedInput(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  // Preserve pool URLs intact so the server resolves the pool's underlying token mint
   if (POOL_URL_HINT_RE.test(trimmed)) {
     return trimmed.slice(0, 512)
   }
@@ -61,6 +80,24 @@ export function parseSharedInput(raw: string): string {
   return trimmed.slice(0, 512)
 }
 
+export async function fetchKamiPresets(): Promise<JudgePreset[]> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10_000)
+  try {
+    const res = await fetch(`${AppConfig.apiUrl}/api/presets`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (!res.ok) return DEFAULT_PRESETS
+    const data = await res.json()
+    return Array.isArray(data?.presets) && data.presets.length > 0 ? data.presets : DEFAULT_PRESETS
+  } catch {
+    return DEFAULT_PRESETS
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function fetchKamiAudit(
   query: string,
   amount: AuditAmount = 100,
@@ -70,8 +107,8 @@ export async function fetchKamiAudit(
   if (!cleaned) {
     throw new Error('Enter a token name, paste a link, or scan a QR code')
   }
-
-  const url = `${AppConfig.apiUrl}/api/audit?q=${encodeURIComponent(cleaned)}&amount=${amount}`
+  const safeAmt = sanitizeUsdAmount(amount, 100)
+  const url = `${AppConfig.apiUrl}/api/audit?q=${encodeURIComponent(cleaned)}&amount=${safeAmt}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15_000)
   const onExternalAbort = () => controller.abort()
@@ -109,7 +146,7 @@ export async function fetchKamiWallet(
 ): Promise<KamiWalletReport> {
   const cleaned = address.trim()
   if (!cleaned) {
-    throw new Error('Enter a Solana wallet address or tap Live SKR Trader Demo')
+    throw new Error('Enter a Solana wallet address or tap SKR Holder')
   }
 
   const url = `${AppConfig.apiUrl}/api/wallet?address=${encodeURIComponent(cleaned)}`
@@ -125,7 +162,7 @@ export async function fetchKamiWallet(
     })
     const payload = await res.json().catch(() => ({}))
     if (!res.ok) {
-      throw new Error(payload?.error || `Wallet PnL lookup failed (HTTP ${res.status})`)
+      throw new Error(payload?.error || `Wallet portfolio lookup failed (HTTP ${res.status})`)
     }
     return payload as KamiWalletReport
   } catch (err) {
@@ -135,7 +172,7 @@ export async function fetchKamiWallet(
       throw abortErr
     }
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Wallet PnL request timed out. Please try again.')
+      throw new Error('Wallet portfolio request timed out. Please try again.')
     }
     throw err
   } finally {
@@ -155,7 +192,11 @@ export async function requestKamiAttestation(
     const res = await fetch(`${AppConfig.apiUrl}/api/attest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ mint, amount, antiImpulseUnlocked }),
+      body: JSON.stringify({
+        mint,
+        amount: sanitizeUsdAmount(amount, 100),
+        antiImpulseUnlocked,
+      }),
       signal: controller.signal,
     })
     const data = (await res.json().catch(() => ({}))) as KamiAttestationResponse
@@ -166,15 +207,23 @@ export async function requestKamiAttestation(
 }
 
 export function formatUsdCompact(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return '$0'
+  if (!Number.isFinite(n) || n <= 0) return '$0.00'
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`
-  return `$${Math.round(n)}`
+  return `$${n.toFixed(2)}`
 }
 
-export function formatSignedUsd(n: number): string {
-  if (!Number.isFinite(n)) return '$0.00'
+export function formatTokenQty(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}K`
+  if (n >= 1) return n.toFixed(2)
+  return n.toFixed(4)
+}
+
+export function formatSignedUsd(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
   const sign = n > 0 ? '+' : n < 0 ? '-' : ''
   const abs = Math.abs(n)
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`
@@ -182,9 +231,10 @@ export function formatSignedUsd(n: number): string {
   return `${sign}$${abs.toFixed(2)}`
 }
 
-export function formatTokenPrice(price: number | null): string {
+export function formatTokenPrice(price: number | null | undefined): string {
   if (price == null || !Number.isFinite(price) || price <= 0) return '—'
   if (price >= 1) return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
-  if (price >= 0.0001) return `$${price.toFixed(6)}`
-  return `$${price.toExponential(3)}`
+  if (price >= 0.0001) return `$${price.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')}`
+  if (price >= 0.00000001) return `$${price.toFixed(8).replace(/0+$/, '')}`
+  return `$${price.toExponential(2)}`
 }
