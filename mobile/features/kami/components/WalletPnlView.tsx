@@ -228,7 +228,7 @@ export function WalletPnlView({ connectedWallet, onAuditToken }: Props) {
             style={styles.cgRow}
           >
             <View style={styles.cgDot} />
-            <Text style={styles.cgText}>{report.attribution} (Zero-RPC Wallet API) ↗</Text>
+            <Text style={styles.cgText}>{report.attribution} ↗</Text>
           </Pressable>
         </View>
       )}
