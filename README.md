@@ -1,6 +1,6 @@
 # KAMI
 
-**The "Yuka" of digital money on Solana — a native Android app for Solana Seeker that turns live CoinGecko Onchain security, liquidity, holder, and trade telemetry into a 0–100 human safety verdict in 2 seconds, backed by haptic risk feedback, a 3-second physical Anti-Impulse Lock, and Mobile Wallet Adapter on-chain audit stamps before you buy.**
+**Scan-before-you-buy mobile safety scanner for Solana Seeker — a native Android app that turns live CoinGecko Onchain security, liquidity, holder, and trade telemetry into a 0–100 human safety verdict in 2 seconds, backed by haptic risk feedback, a 3-second physical Anti-Impulse Lock, and Mobile Wallet Adapter on-chain audit stamps before you buy.**
 
 | | |
 | --- | --- |
@@ -11,12 +11,12 @@
 | **Built by** | **TargetsFi** (`targetsfi`) · *Simple targets, efficient returns.* |
 | **Coverage** | **Any Solana SPL / Token-2022 Contract Address (CA)**, pasted/shared links (Pump.fun, DexScreener, Solscan, Birdeye, WhatsApp, X), QR codes, human keywords (`"gold"`, `"dollar"`, `"SKR"`), plus **4 Instant Judge Presets** (`USDC`, `Gold GLDx`, `SKR`, live `Risk Demo`) |
 | **CoinGecko Layer** | **CoinGecko Analyst Pro Onchain API** (strictly server-side in Vercel proxy): Token Security Info, Token Top Pools, Top Holders Concentration, Recent Trades Buy/Sell Pressure, Pool `OHLCV`, Universal Solana Pool Search, `new_pools` Live Risk Feed & `simple/price` |
-| **Mobile-Only UX** | **Native Android APK** (`npx solana-mobile@latest create` · `expo-web3js-minimal`): **QR Camera Scanner** (`expo-camera`), **Differentiated Haptics** (`expo-haptics`), **3-Second Anti-Impulse Hold Lock** on Red tokens, **Yuka Safe Alternative Card**, and `$20 / $100 / $500` exit-liquidity tester |
+| **Mobile-Only UX** | **Native Android APK** (`npx solana-mobile@latest create` · `expo-web3js-minimal`): **QR Camera Scanner** (`expo-camera`), **Differentiated Haptics** (`expo-haptics`), **3-Second Anti-Impulse Hold Lock** on Red tokens, **Safe Alternative Card**, and `$20 / $100 / $500` exit-liquidity tester |
 | **Solana Mobile Layer** | **Mobile Wallet Adapter (`@wallet-ui/react-native-web3js`)** on **Devnet** (Fake Wallet) & **Mainnet** (Seeker / Seed Vault) + **On-Chain Audit Stamp (`@solana/spl-memo`)** + **Seeker Genesis Token (`SGT`)** Token-2022 detection + live **`SKR`** preset |
 | **Data Attribution** | **Data powered by CoinGecko API** · Solscan · GeckoTerminal |
 | **License** | Apache-2.0 |
 
-> ### `Native Android APK (Zero WebView/PWA) · Official Solana Mobile Template · QR Camera + Haptics · 3s Anti-Impulse Lock · Yuka Safe Alternative · MWA + SGT + SKR · 0 API Keys in APK`
+> ### `Native Android APK (Zero WebView/PWA) · Official Solana Mobile Template · QR Camera + Haptics · 3s Anti-Impulse Lock · Safe Alternative Card · MWA + SGT + SKR · 0 API Keys in APK`
 >
 > Everyday mobile users on Solana do not want candlestick terminals — they want to know in 2 seconds whether a token sent on WhatsApp, X, or a QR code is **real or a trap**, whether they can **withdraw `$20`, `$100`, or `$500` without getting stuck**, and whether **today's price is fair**.
 >
@@ -61,7 +61,7 @@ npx tsc --noEmit
 | **Input Friction** | Copy 44-char contract addresses across browser tabs | **Native QR camera**, 1-tap **Paste** (auto-extracts CA from any URL), human search (`"gold"`, `"dollar"`, `"SKR"`), & **4 instant chips** |
 | **Risk Clarity** | Raw jargon (*mint authority, freeze authority, top-10 %, reserves*) | **0–100 Traffic-Light Score** + **3 plain-English answers** (*Real or trap? Can I withdraw `$100`? Fair price today?*) |
 | **Impulse Protection** | Users ignore tiny red banners and sign anyway | **Differentiated native haptics** + **physical 3-second hold lock** on Red tokens before opening the wallet |
-| **Actionable Guidance** | Leaves beginners stranded on a scam token | **Yuka-style Safe Alternative card** (`USDC`, `GLDx`, `SKR`) one tap away whenever score `< 60` |
+| **Actionable Guidance** | Leaves beginners stranded on a scam token | **1-Tap Safe Alternative card** (`USDC`, `GLDx`, `SKR`) surfaced automatically whenever score `< 60` |
 | **Security & Wallet Flow** | Web wrappers or leaked client keys | **Official `solana-mobile` native Expo app**, **MWA + SGT detection + Memo proof**, and **0 API keys in APK** |
 
 ---
@@ -78,7 +78,7 @@ npx tsc --noEmit
 2. **Deterministic 0–100 Safety Engine & 3 Human Answers (`lib/verdict.mjs`):**
    - Evaluates honeypot flags, mint/freeze authority, pool depth vs. user exit size (`$20`, `$100`, `$500`), top-10 holder concentration, pool age, and recent buy/sell pressure.
    - Outputs `GREEN` (`75–100`), `YELLOW` (`45–74`), or `RED` (`5–44`) plus expandable raw CoinGecko Onchain metrics and direct `Solscan` / `GeckoTerminal` links.
-3. **Yuka-Style Safe Alternative Card (`SafeAlternativeCard.tsx`):**
+3. **Automatic Safe Alternative Card (`SafeAlternativeCard.tsx`):**
    - Automatically surfaces when `score < 60`, offering a 1-tap switch to a verified, deeply liquid Solana alternative (`USDC`, `GLDx` tokenized gold, or `SKR`).
 4. **Phone-Only Tactile Protection (`AntiImpulseButton.tsx`):**
    - Triggers distinct `expo-haptics` feedback on verdict load (crisp success tap on Green, warning pulse on Yellow, heavy double-pulse alert on Red).
@@ -188,7 +188,7 @@ KAMI-Seekers/
         ├── seeker.ts                # On-chain Seeker Genesis Token (SGT) check + Memo builder
         └── components/
             ├── VerdictCard.tsx      # 0-100 score, $20/$100/$500 pills, 3 answers & CoinGecko badge
-            ├── SafeAlternativeCard.tsx # Yuka-style verified safe alternative card (score < 60)
+            ├── SafeAlternativeCard.tsx # Verified safe alternative card surfaced when score < 60
             ├── AntiImpulseButton.tsx   # 3s haptic hold lock on Red + MWA Memo signing
             └── QrScannerModal.tsx      # Native `expo-camera` QR scanner modal
 ```
