@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
 import * as Haptics from 'expo-haptics'
 import * as WebBrowser from 'expo-web-browser'
-import { TransactionMessage, VersionedTransaction } from '@solana/web3.js'
+import { LAMPORTS_PER_SOL, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import { createMemoInstruction } from '@solana/spl-memo'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useNetwork } from '@/features/network/use-network'
 import { Theme } from '@/constants/theme'
 import { KamiVerdict } from '../types'
+import { requestKamiAttestation } from '../api'
 import { buildKamiMemoText } from '../seeker'
 
 interface Props {
@@ -16,34 +17,38 @@ interface Props {
 
 const HOLD_MS = 3000
 const TICK_MS = 100
+const MIN_DEVNET_LAMPORTS = 50_000
 
 export function AntiImpulseButton({ verdict }: Props) {
   const { account, connect, connection, signAndSendTransactions } = useMobileWallet()
-  const { getExplorerUrl } = useNetwork()
+  const { selectedNetwork, getExplorerUrl } = useNetwork()
 
   const isRed = verdict.tier === 'RED'
+  const isVeto = Boolean(verdict.veto)
   const [holdProgress, setHoldProgress] = useState(0)
-  const [unlocked, setUnlocked] = useState(!isRed)
+  const [unlocked, setUnlocked] = useState(!isRed && !isVeto)
   const [signing, setSigning] = useState(false)
   const [signature, setSignature] = useState<string | null>(null)
+  const [gateNotice, setGateNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const elapsedRef = useRef(0)
 
   useEffect(() => {
-    setUnlocked(!isRed)
+    setUnlocked(!isRed && !isVeto)
     setHoldProgress(0)
     setSignature(null)
+    setGateNotice(null)
     setError(null)
     elapsedRef.current = 0
     return () => {
       if (timerRef.current) clearInterval(timerRef.current)
     }
-  }, [verdict.mint, verdict.score, isRed])
+  }, [verdict.mint, verdict.score, verdict.amountUsd, isRed, isVeto])
 
   function startHold() {
-    if (unlocked || signing) return
+    if (unlocked || signing || isVeto) return
     elapsedRef.current = 0
     setHoldProgress(0)
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {})
@@ -77,22 +82,59 @@ export function AntiImpulseButton({ verdict }: Props) {
     }
   }
 
+  async function handleTest403Gate() {
+    setError(null)
+    setGateNotice(null)
+    try {
+      const res = await requestKamiAttestation(verdict.mint, verdict.amountUsd, false)
+      if (res.status === 403) {
+        setGateNotice(`HTTP 403 Enforced: ${res.data.error || 'Server blocked unsafe signing'}`)
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {})
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gate check failed')
+    }
+  }
+
   async function handleSignStamp() {
     if (signing) return
     setError(null)
     setSignature(null)
+    setGateNotice(null)
     setSigning(true)
 
     try {
+      // 1. Server-enforced pre-sign attestation gate (HTTP 403 on veto or locked RED token)
+      const attest = await requestKamiAttestation(verdict.mint, verdict.amountUsd, unlocked)
+      if (attest.status === 403 || !attest.data.allowed) {
+        throw new Error(attest.data.error || 'Blocked by KAMI HTTP 403 Risk Gate')
+      }
+
+      // 2. Connect MWA wallet (Fake Wallet on Devnet or Seed Vault on Seeker)
       const activeAccount = account ?? (await connect())
       const payerKey = activeAccount.publicKey
 
+      // 3. Auto-airdrop Devnet SOL if Judge's Fake Wallet is brand new (0 SOL)
+      if (selectedNetwork.id === 'solana:devnet') {
+        try {
+          const bal = await connection.getBalance(payerKey, 'confirmed')
+          if (bal < MIN_DEVNET_LAMPORTS) {
+            const dropSig = await connection.requestAirdrop(payerKey, Math.round(0.1 * LAMPORTS_PER_SOL))
+            const bh = await connection.getLatestBlockhash('confirmed')
+            await connection.confirmTransaction({ signature: dropSig, ...bh }, 'confirmed')
+          }
+        } catch {
+          // Proceed even if public Devnet faucet is rate-limited
+        }
+      }
+
+      // 4. Build & sign canonical SHA-256 attested Solana Memo transaction
       const {
         context: { slot: minContextSlot },
         value: latestBlockhash,
       } = await connection.getLatestBlockhashAndContext()
 
-      const memoText = buildKamiMemoText(verdict)
+      const memoText = attest.data.memoText || buildKamiMemoText(verdict)
       const message = new TransactionMessage({
         payerKey,
         recentBlockhash: latestBlockhash.blockhash,
@@ -114,6 +156,24 @@ export function AntiImpulseButton({ verdict }: Props) {
     }
   }
 
+  if (isVeto) {
+    return (
+      <View style={styles.wrap}>
+        <View style={styles.vetoBox}>
+          <Text style={styles.vetoTitle}>FAIL-CLOSED VETO · SIGNING HARD-LOCKED</Text>
+          <Text style={styles.vetoSub}>
+            Server gate ({verdict.vetoCode || 'VETO'}) blocks on-chain attestation for dead or unverified pools.
+          </Text>
+          <Pressable onPress={handleTest403Gate} style={styles.testGateBtn}>
+            <Text style={styles.testGateText}>Verify Server HTTP 403 Gate →</Text>
+          </Pressable>
+        </View>
+        {gateNotice && <Text style={styles.gateNoticeText}>{gateNotice}</Text>}
+        {error && <Text style={styles.errorText}>{error}</Text>}
+      </View>
+    )
+  }
+
   if (!unlocked) {
     return (
       <View style={styles.wrap}>
@@ -125,9 +185,13 @@ export function AntiImpulseButton({ verdict }: Props) {
               : 'HIGH RISK · Hold 3s to Unlock Signing'}
           </Text>
         </Pressable>
-        <Text style={styles.helper}>
-          KAMI physically slows down high-risk tokens before opening your Solana wallet.
-        </Text>
+        <View style={styles.lockFooter}>
+          <Text style={styles.helper}>Physical 3s hold + server HTTP 403 gate active.</Text>
+          <Pressable onPress={handleTest403Gate}>
+            <Text style={styles.testLink}>Test 403 Gate</Text>
+          </Pressable>
+        </View>
+        {gateNotice && <Text style={styles.gateNoticeText}>{gateNotice}</Text>}
       </View>
     )
   }
@@ -166,6 +230,40 @@ const styles = StyleSheet.create({
   wrap: {
     gap: 8,
   },
+  vetoBox: {
+    backgroundColor: Theme.bgSurface,
+    borderWidth: 1.5,
+    borderColor: Theme.neg,
+    borderRadius: 10,
+    padding: 14,
+    gap: 6,
+    alignItems: 'center',
+  },
+  vetoTitle: {
+    color: Theme.neg,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  vetoSub: {
+    color: Theme.textSecondary,
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  testGateBtn: {
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    backgroundColor: Theme.bgElevated,
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  testGateText: {
+    color: Theme.textPrimary,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   lockBtn: {
     position: 'relative',
     overflow: 'hidden',
@@ -189,9 +287,26 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
+  lockFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 2,
+  },
   helper: {
     color: Theme.textMuted,
     fontSize: 11,
+  },
+  testLink: {
+    color: Theme.textSecondary,
+    fontSize: 11,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
+  },
+  gateNoticeText: {
+    color: Theme.warn,
+    fontSize: 11,
+    fontWeight: '600',
     textAlign: 'center',
   },
   signBtn: {

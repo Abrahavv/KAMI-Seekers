@@ -1,12 +1,9 @@
 import { runKamiAudit } from '../lib/verdict.mjs';
 import { checkRateLimit } from '../lib/rateLimit.mjs';
+import { applyApiHeaders, parseRequestUrl, sendSanitizedError } from '../lib/httpSecurity.mjs';
 
 export default async function handler(req, res) {
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=20, stale-while-revalidate=60');
+  applyApiHeaders(res, 'public, max-age=0, s-maxage=20, stale-while-revalidate=60');
 
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
@@ -27,31 +24,21 @@ export default async function handler(req, res) {
     return;
   }
 
-  let url;
   try {
-    url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  } catch {
-    res.statusCode = 400;
-    res.end(JSON.stringify({ error: 'Malformed request URL' }));
-    return;
-  }
+    const url = parseRequestUrl(req);
+    const q = (url.searchParams.get('q') || url.searchParams.get('mint') || '').trim();
+    const amountParam = url.searchParams.get('amount');
 
-  const q = (url.searchParams.get('q') || url.searchParams.get('mint') || '').trim();
-  const amount = url.searchParams.get('amount') || '100';
+    if (!q) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: 'Missing query parameter ?q=<mint|url|name>' }));
+      return;
+    }
 
-  if (!q) {
-    res.statusCode = 400;
-    res.end(JSON.stringify({ error: 'Missing query parameter ?q=<mint|url|name>' }));
-    return;
-  }
-
-  try {
-    const verdict = await runKamiAudit(q, amount);
+    const verdict = await runKamiAudit(q, amountParam ?? 100);
     res.statusCode = 200;
     res.end(JSON.stringify(verdict));
   } catch (err) {
-    const status = err?.statusCode === 400 || err?.statusCode === 404 ? err.statusCode : 502;
-    res.statusCode = status;
-    res.end(JSON.stringify({ error: err?.message || 'Audit failed' }));
+    sendSanitizedError(res, err, 'CoinGecko audit service temporarily unavailable');
   }
 }

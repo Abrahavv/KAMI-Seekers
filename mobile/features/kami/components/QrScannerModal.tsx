@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef } from 'react'
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import * as Haptics from 'expo-haptics'
@@ -12,14 +12,19 @@ interface Props {
 
 export function QrScannerModal({ visible, onClose, onScanned }: Props) {
   const [permission, requestPermission] = useCameraPermissions()
-  const [scanned, setScanned] = useState(false)
+  const scanLockRef = useRef(false)
+
+  useEffect(() => {
+    if (visible) {
+      scanLockRef.current = false
+    }
+  }, [visible])
 
   function handleBarcode({ data }: { data: string }) {
-    if (scanned || !data) return
-    setScanned(true)
+    if (scanLockRef.current || !data) return
+    scanLockRef.current = true
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {})
     onScanned(data)
-    setTimeout(() => setScanned(false), 600)
   }
 
   return (

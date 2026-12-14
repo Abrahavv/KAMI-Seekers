@@ -1,9 +1,10 @@
 import React, { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Image } from 'expo-image'
 import * as WebBrowser from 'expo-web-browser'
 import { Theme, tierColor } from '@/constants/theme'
 import { AuditAmount, KamiVerdict } from '../types'
-import { formatTokenPrice, formatUsdCompact } from '../api'
+import { COINGECKO_API_URL, formatTokenPrice, formatUsdCompact } from '../api'
 
 interface Props {
   verdict: KamiVerdict
@@ -19,53 +20,77 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
   const accent = tierColor(verdict.tier)
   const chg = verdict.change24hPct || 0
   const chgColor = chg >= 0 ? Theme.pos : Theme.neg
+  const exec = verdict.execution
 
   return (
     <View style={styles.card}>
-      {/* Top Row: Token Identity + 0-100 Score */}
+      {/* Top Row: Token Icon + Identity + 0-100 Score */}
       <View style={styles.topRow}>
-        <View style={styles.tokenInfo}>
-          <View style={styles.symbolRow}>
-            <Text style={styles.symbol}>{verdict.symbol}</Text>
-            <View style={styles.categoryPill}>
-              <Text style={styles.categoryText}>{verdict.categoryBadge}</Text>
+        <View style={styles.identityRow}>
+          {verdict.imageUrl ? (
+            <Image source={{ uri: verdict.imageUrl }} style={styles.tokenIcon} contentFit="cover" />
+          ) : (
+            <View style={styles.tokenFallback}>
+              <Text style={styles.tokenFallbackText}>{verdict.symbol.slice(0, 2).toUpperCase()}</Text>
             </View>
-          </View>
-          <Text style={styles.name} numberOfLines={1}>
-            {verdict.name}
-          </Text>
-          <View style={styles.priceRow}>
-            <Text style={styles.price}>{formatTokenPrice(verdict.priceUsd)}</Text>
-            <Text style={[styles.delta, { color: chgColor }]}>
-              {chg >= 0 ? '+' : ''}
-              {chg.toFixed(2)}% (24h)
+          )}
+
+          <View style={styles.tokenInfo}>
+            <View style={styles.symbolRow}>
+              <Text style={styles.symbol}>{verdict.symbol}</Text>
+              <View style={styles.categoryPill}>
+                <Text style={styles.categoryText}>{verdict.categoryBadge}</Text>
+              </View>
+            </View>
+            <Text style={styles.name} numberOfLines={1}>
+              {verdict.name}
             </Text>
+            <View style={styles.priceRow}>
+              <Text style={styles.price}>{formatTokenPrice(verdict.priceUsd)}</Text>
+              <Text style={[styles.delta, { color: chgColor }]}>
+                {chg >= 0 ? '+' : ''}
+                {chg.toFixed(2)}% (24h)
+              </Text>
+            </View>
           </View>
         </View>
 
         <View style={[styles.scoreBox, { borderColor: accent }]}>
           <Text style={[styles.scoreNum, { color: accent }]}>{verdict.score}</Text>
-          <Text style={[styles.scoreTier, { color: accent }]}>{verdict.tier}</Text>
+          <Text style={[styles.scoreTier, { color: accent }]}>{verdict.veto ? 'VETO' : verdict.tier}</Text>
         </View>
       </View>
 
-      {/* Exit Size Selector ($20 / $100 / $500) */}
-      <View style={styles.amountRow}>
-        <Text style={styles.amountLabel}>Exit liquidity test:</Text>
-        <View style={styles.amountPills}>
-          {AMOUNTS.map((val) => {
-            const active = val === amount
-            return (
-              <Pressable
-                key={val}
-                onPress={() => onChangeAmount(val)}
-                style={[styles.amountPill, active && styles.amountPillActive]}
-              >
-                <Text style={[styles.amountPillText, active && styles.amountPillTextActive]}>${val}</Text>
-              </Pressable>
-            )
-          })}
+      {/* Exit Size Selector ($20 / $100 / $500) + Explicit BigInt LP Fee & Slippage */}
+      <View style={styles.execSection}>
+        <View style={styles.amountRow}>
+          <Text style={styles.amountLabel}>Exit liquidity test:</Text>
+          <View style={styles.amountPills}>
+            {AMOUNTS.map((val) => {
+              const active = val === amount
+              return (
+                <Pressable
+                  key={val}
+                  onPress={() => onChangeAmount(val)}
+                  style={[styles.amountPill, active && styles.amountPillActive]}
+                >
+                  <Text style={[styles.amountPillText, active && styles.amountPillTextActive]}>${val}</Text>
+                </Pressable>
+              )
+            })}
+          </View>
         </View>
+
+        {exec && (
+          <View style={styles.feeStrip}>
+            <Text style={styles.feeMain}>
+              Net Exit: <Text style={styles.feeHighlight}>${exec.netOutUsd.toFixed(2)}</Text>
+            </Text>
+            <Text style={styles.feeSub}>
+              {exec.lpFeeBps} bps LP (${exec.lpFeeUsd.toFixed(2)}) + {(exec.slippageBps / 100).toFixed(2)}% slip (${exec.slippageUsd.toFixed(2)})
+            </Text>
+          </View>
+        )}
       </View>
 
       {/* 3 Human Answers */}
@@ -88,7 +113,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
       {seekerVerified && (
         <View style={styles.seekerRow}>
           <Text style={styles.seekerText}>
-            Seeker Verified: Top 10 concentration {verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'} · Buy/Sell {verdict.metrics.buyPct}% / {verdict.metrics.sellPct}%
+            Seeker Verified: Top 10 concentration {verdict.metrics.top10Pct != null ? `${verdict.metrics.top10Pct}%` : 'n/a'} · Flow {verdict.metrics.buyPct}% buy / {verdict.metrics.sellPct}% sell
           </Text>
         </View>
       )}
@@ -102,7 +127,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
 
       {showMetrics && (
         <View style={styles.metricsGrid}>
-          <MetricCell label="Liquidity" value={formatUsdCompact(verdict.metrics.liquidityUsd)} />
+          <MetricCell label="Active Pool Depth" value={formatUsdCompact(verdict.metrics.executableReserveUsd)} />
           <MetricCell label="24h Volume" value={formatUsdCompact(verdict.metrics.volume24hUsd)} />
           <MetricCell label="Pool Age" value={verdict.metrics.poolAgeLabel} />
           <MetricCell label="Mint Auth" value={verdict.metrics.mintAuthority} />
@@ -114,16 +139,23 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
         </View>
       )}
 
-      {/* Attribution & Links */}
+      {/* Clickable Official CoinGecko Attribution & Explorer Links */}
       <View style={styles.footerRow}>
-        <Text style={styles.attribution}>{verdict.attribution}</Text>
+        <Pressable
+          onPress={() => WebBrowser.openBrowserAsync(verdict.links.coingeckoApi || COINGECKO_API_URL)}
+          style={styles.cgBadge}
+        >
+          <View style={styles.cgDot} />
+          <Text style={styles.attribution}>{verdict.attribution} ↗</Text>
+        </Pressable>
+
         <View style={styles.linkRow}>
           <Pressable onPress={() => WebBrowser.openBrowserAsync(verdict.links.solscan)}>
-            <Text style={styles.linkText}>Solscan</Text>
+            <Text style={styles.linkText}>Solscan ↗</Text>
           </Pressable>
           <Text style={styles.linkSep}>·</Text>
           <Pressable onPress={() => WebBrowser.openBrowserAsync(verdict.links.geckoTerminal)}>
-            <Text style={styles.linkText}>GeckoTerminal</Text>
+            <Text style={styles.linkText}>Pool ↗</Text>
           </Pressable>
         </View>
       </View>
@@ -153,22 +185,49 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
+  },
+  identityRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  tokenIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Theme.bgElevated,
+  },
+  tokenFallback: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tokenFallbackText: {
+    color: Theme.textPrimary,
+    fontSize: 13,
+    fontWeight: '800',
   },
   tokenInfo: {
     flex: 1,
-    gap: 4,
+    gap: 3,
   },
   symbolRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexWrap: 'wrap',
   },
   symbol: {
     color: Theme.textPrimary,
-    fontSize: 22,
-    fontWeight: '700',
+    fontSize: 20,
+    fontWeight: '800',
     letterSpacing: -0.3,
   },
   categoryPill: {
@@ -176,36 +235,36 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 6,
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
   },
   categoryText: {
     color: Theme.textSecondary,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
   },
   name: {
     color: Theme.textSecondary,
-    fontSize: 13,
+    fontSize: 12,
   },
   priceRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 2,
+    marginTop: 1,
   },
   price: {
     color: Theme.textPrimary,
-    fontSize: 15,
-    fontWeight: '600',
+    fontSize: 14,
+    fontWeight: '700',
   },
   delta: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   scoreBox: {
-    width: 72,
-    height: 72,
+    width: 70,
+    height: 70,
     borderRadius: 12,
     borderWidth: 1.5,
     backgroundColor: Theme.bgElevated,
@@ -213,23 +272,26 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   scoreNum: {
-    fontSize: 26,
+    fontSize: 25,
     fontWeight: '800',
-    lineHeight: 30,
+    lineHeight: 29,
   },
   scoreTier: {
     fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  execSection: {
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: Theme.borderSubtle,
+    paddingVertical: 10,
+    gap: 8,
   },
   amountRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: Theme.borderSubtle,
   },
   amountLabel: {
     color: Theme.textSecondary,
@@ -259,6 +321,29 @@ const styles = StyleSheet.create({
   },
   amountPillTextActive: {
     color: Theme.bgCanvas,
+  },
+  feeStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: Theme.bgElevated,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  feeMain: {
+    color: Theme.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  feeHighlight: {
+    color: Theme.textPrimary,
+    fontWeight: '800',
+  },
+  feeSub: {
+    color: Theme.textMuted,
+    fontSize: 11,
+    fontWeight: '500',
   },
   answersList: {
     gap: 10,
@@ -342,11 +427,24 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,
+    gap: 8,
+  },
+  cgBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cgDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.pos,
   },
   attribution: {
-    color: Theme.textMuted,
+    color: Theme.textSecondary,
     fontSize: 11,
-    fontWeight: '500',
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
   linkRow: {
     flexDirection: 'row',

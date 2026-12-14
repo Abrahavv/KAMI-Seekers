@@ -31,5 +31,10 @@ export async function checkSeekerGenesisToken(owner: PublicKey): Promise<boolean
 }
 
 export function buildKamiMemoText(verdict: KamiVerdict): string {
-  return `KAMI|v1|${verdict.symbol}|${verdict.score}/100|${verdict.tier}|$${verdict.amountUsd}|${verdict.mint.slice(0, 12)}`
+  if (verdict.attestation?.memoText) {
+    return verdict.attestation.memoText
+  }
+  const safeSymbol = String(verdict.symbol || 'TOKEN').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 10) || 'TOKEN'
+  const safeMint = String(verdict.mint || '').replace(/[^1-9A-HJ-NP-Za-km-z]/g, '').slice(0, 8)
+  return `KAMI|v1|${safeSymbol}|${verdict.score}/100|${verdict.tier}|$${verdict.amountUsd}|${safeMint}`
 }

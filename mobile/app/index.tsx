@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Keyboard,
@@ -12,17 +12,24 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
 import * as Linking from 'expo-linking'
+import * as WebBrowser from 'expo-web-browser'
 import Clipboard from '@react-native-clipboard/clipboard'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useNetwork } from '@/features/network/use-network'
 import { Theme } from '@/constants/theme'
-import { AuditAmount, KamiVerdict } from '@/features/kami/types'
-import { DEFAULT_PRESETS, fetchKamiAudit, parseSharedInput } from '@/features/kami/api'
+import { AuditAmount, KamiTabMode, KamiVerdict } from '@/features/kami/types'
+import {
+  COINGECKO_API_URL,
+  DEFAULT_PRESETS,
+  fetchKamiAudit,
+  parseSharedInput,
+} from '@/features/kami/api'
 import { checkSeekerGenesisToken } from '@/features/kami/seeker'
 import { VerdictCard } from '@/features/kami/components/VerdictCard'
 import { SafeAlternativeCard } from '@/features/kami/components/SafeAlternativeCard'
 import { AntiImpulseButton } from '@/features/kami/components/AntiImpulseButton'
 import { QrScannerModal } from '@/features/kami/components/QrScannerModal'
+import { WalletPnlView } from '@/features/kami/components/WalletPnlView'
 
 function shortPubkey(pk: string): string {
   return `${pk.slice(0, 4)}...${pk.slice(-4)}`
@@ -32,6 +39,7 @@ export default function KamiHomeScreen() {
   const { account, connect, disconnect } = useMobileWallet()
   const { networks, selectedNetwork, setSelectedNetwork } = useNetwork()
 
+  const [tabMode, setTabMode] = useState<KamiTabMode>('scanner')
   const [query, setQuery] = useState('')
   const [amount, setAmount] = useState<AuditAmount>(100)
   const [loading, setLoading] = useState(false)
@@ -40,6 +48,14 @@ export default function KamiHomeScreen() {
   const [qrVisible, setQrVisible] = useState(false)
   const [seekerVerified, setSeekerVerified] = useState(false)
   const [walletBusy, setWalletBusy] = useState(false)
+
+  const abortRef = useRef<AbortController | null>(null)
+  const reqSeqRef = useRef(0)
+
+  // Cleanup any in-flight audit request on unmount
+  useEffect(() => {
+    return () => abortRef.current?.abort()
+  }, [])
 
   // Check Seeker Genesis Token (SGT) whenever wallet connects
   useEffect(() => {
@@ -64,13 +80,22 @@ export default function KamiHomeScreen() {
         return
       }
       Keyboard.dismiss()
+      setTabMode('scanner')
       setQuery(rawInput)
       setError(null)
+
+      // Cancel previous in-flight request to prevent race-condition overwrites
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+      const seq = ++reqSeqRef.current
       setLoading(true)
 
       try {
-        const res = await fetchKamiAudit(cleaned, targetAmount)
+        const res = await fetchKamiAudit(cleaned, targetAmount, controller.signal)
+        if (seq !== reqSeqRef.current) return
         setVerdict(res)
+
         if (res.tier === 'RED') {
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)
           setTimeout(() => {
@@ -82,10 +107,14 @@ export default function KamiHomeScreen() {
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
         }
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return
+        if (seq !== reqSeqRef.current) return
         setError(err instanceof Error ? err.message : 'Unable to audit token right now.')
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {})
       } finally {
-        setLoading(false)
+        if (seq === reqSeqRef.current) {
+          setLoading(false)
+        }
       }
     },
     [amount],
@@ -155,6 +184,8 @@ export default function KamiHomeScreen() {
     }
   }
 
+  const connectedPubkey = account ? account.publicKey.toBase58() : null
+
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
@@ -178,100 +209,137 @@ export default function KamiHomeScreen() {
             </Pressable>
             <Pressable onPress={handleWalletToggle} disabled={walletBusy} style={styles.walletPill}>
               <Text style={styles.walletPillText}>
-                {walletBusy ? '...' : account ? shortPubkey(account.publicKey.toBase58()) : 'Connect'}
+                {walletBusy ? '...' : connectedPubkey ? shortPubkey(connectedPubkey) : 'Connect'}
               </Text>
             </Pressable>
           </View>
         </View>
 
-        {/* Single Search Input + Native Mobile Actions (QR & Paste) */}
-        <View style={styles.searchCard}>
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            onSubmitEditing={() => runAudit(query, amount)}
-            placeholder='Try "gold", "dollar", "SKR" or paste link...'
-            placeholderTextColor={Theme.textMuted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            style={styles.input}
+        {/* Minimal 2-Mode Switch: Token Scanner | Wallet PnL */}
+        <View style={styles.modeSwitch}>
+          <Pressable
+            onPress={() => setTabMode('scanner')}
+            style={[styles.modeTab, tabMode === 'scanner' && styles.modeTabActive]}
+          >
+            <Text style={[styles.modeTabText, tabMode === 'scanner' && styles.modeTabTextActive]}>
+              Token Scanner
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setTabMode('wallet')}
+            style={[styles.modeTab, tabMode === 'wallet' && styles.modeTabActive]}
+          >
+            <Text style={[styles.modeTabText, tabMode === 'wallet' && styles.modeTabTextActive]}>
+              Wallet PnL
+            </Text>
+          </Pressable>
+        </View>
+
+        {tabMode === 'wallet' ? (
+          <WalletPnlView
+            connectedWallet={connectedPubkey}
+            onAuditToken={(mint) => runAudit(mint, amount)}
           />
-          <View style={styles.actionRow}>
-            <Pressable onPress={() => runAudit(query, amount)} style={styles.auditBtn}>
-              <Text style={styles.auditBtnText}>Check Token</Text>
-            </Pressable>
-            <Pressable onPress={() => setQrVisible(true)} style={styles.iconBtn}>
-              <Text style={styles.iconBtnText}>Scan QR</Text>
-            </Pressable>
-            <Pressable onPress={handlePasteClipboard} style={styles.iconBtn}>
-              <Text style={styles.iconBtnText}>Paste</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* 4 Instant 1-Tap Presets */}
-        <View style={styles.presetsSection}>
-          <Text style={styles.sectionLabel}>INSTANT LIVE CHECKS</Text>
-          <View style={styles.presetsGrid}>
-            {DEFAULT_PRESETS.map((preset) => (
-              <Pressable
-                key={preset.id}
-                onPress={() => runAudit(preset.query, amount)}
-                style={styles.presetChip}
-              >
-                <View style={styles.presetTop}>
-                  <View
-                    style={[
-                      styles.presetDot,
-                      { backgroundColor: preset.expectedTier === 'RED' ? Theme.neg : Theme.pos },
-                    ]}
-                  />
-                  <Text style={styles.presetLabel}>{preset.label}</Text>
-                </View>
-                <Text style={styles.presetSub}>{preset.subtitle}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </View>
-
-        {/* Loading / Error */}
-        {loading && (
-          <View style={styles.stateBox}>
-            <ActivityIndicator color={Theme.textPrimary} />
-            <Text style={styles.stateText}>Auditing live liquidity, holders & security via CoinGecko...</Text>
-          </View>
-        )}
-
-        {error && !loading && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        )}
-
-        {/* Live Verdict + Safe Alternative + Anti-Impulse MWA Sign */}
-        {verdict && !loading && (
-          <View style={styles.verdictStack}>
-            <VerdictCard
-              verdict={verdict}
-              amount={amount}
-              onChangeAmount={handleChangeAmount}
-              seekerVerified={seekerVerified}
-            />
-            {verdict.safeAlternative && (
-              <SafeAlternativeCard
-                alternative={verdict.safeAlternative}
-                onSelect={(mint) => runAudit(mint, amount)}
+        ) : (
+          <>
+            {/* Single Search Input + Native Mobile Actions (QR & Paste) */}
+            <View style={styles.searchCard}>
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                onSubmitEditing={() => runAudit(query, amount)}
+                placeholder='Try "gold", "dollar", "SKR" or paste link...'
+                placeholderTextColor={Theme.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                style={styles.input}
               />
+              <View style={styles.actionRow}>
+                <Pressable onPress={() => runAudit(query, amount)} style={styles.auditBtn}>
+                  <Text style={styles.auditBtnText}>Check Token</Text>
+                </Pressable>
+                <Pressable onPress={() => setQrVisible(true)} style={styles.iconBtn}>
+                  <Text style={styles.iconBtnText}>Scan QR</Text>
+                </Pressable>
+                <Pressable onPress={handlePasteClipboard} style={styles.iconBtn}>
+                  <Text style={styles.iconBtnText}>Paste</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* 4 Instant 1-Tap Presets */}
+            <View style={styles.presetsSection}>
+              <Text style={styles.sectionLabel}>INSTANT LIVE CHECKS</Text>
+              <View style={styles.presetsGrid}>
+                {DEFAULT_PRESETS.map((preset) => (
+                  <Pressable
+                    key={preset.id}
+                    onPress={() => runAudit(preset.query, amount)}
+                    style={styles.presetChip}
+                  >
+                    <View style={styles.presetTop}>
+                      <View
+                        style={[
+                          styles.presetDot,
+                          { backgroundColor: preset.expectedTier === 'RED' ? Theme.neg : Theme.pos },
+                        ]}
+                      />
+                      <Text style={styles.presetLabel}>{preset.label}</Text>
+                    </View>
+                    <Text style={styles.presetSub}>{preset.subtitle}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+
+            {/* Loading / Error */}
+            {loading && (
+              <View style={styles.stateBox}>
+                <ActivityIndicator color={Theme.textPrimary} />
+                <Text style={styles.stateText}>
+                  Auditing live liquidity, holders & security via CoinGecko...
+                </Text>
+              </View>
             )}
-            <AntiImpulseButton verdict={verdict} />
-          </View>
+
+            {error && !loading && (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{error}</Text>
+              </View>
+            )}
+
+            {/* Live Verdict + Safe Alternative + Anti-Impulse MWA Sign */}
+            {verdict && !loading && (
+              <View style={styles.verdictStack}>
+                <VerdictCard
+                  verdict={verdict}
+                  amount={amount}
+                  onChangeAmount={handleChangeAmount}
+                  seekerVerified={seekerVerified}
+                />
+                {verdict.safeAlternative && (
+                  <SafeAlternativeCard
+                    alternative={verdict.safeAlternative}
+                    onSelect={(mint) => runAudit(mint, amount)}
+                  />
+                )}
+                <AntiImpulseButton verdict={verdict} />
+              </View>
+            )}
+          </>
         )}
 
-        {/* Footer Attribution */}
-        <View style={styles.footer}>
-          <Text style={styles.footerText}>Data powered by CoinGecko API · Built for Solana Seeker</Text>
-        </View>
+        {/* Clickable Official CoinGecko Attribution Footer */}
+        <Pressable
+          onPress={() => WebBrowser.openBrowserAsync(COINGECKO_API_URL)}
+          style={styles.footer}
+        >
+          <View style={styles.footerDot} />
+          <Text style={styles.footerText}>
+            Data powered by CoinGecko API ↗ · Built for Solana Seeker
+          </Text>
+        </Pressable>
       </ScrollView>
 
       <QrScannerModal
@@ -293,7 +361,7 @@ const styles = StyleSheet.create({
   },
   scroll: {
     padding: 16,
-    gap: 16,
+    gap: 14,
     paddingBottom: 40,
   },
   header: {
@@ -358,6 +426,34 @@ const styles = StyleSheet.create({
     color: Theme.bgCanvas,
     fontSize: 12,
     fontWeight: '800',
+  },
+  modeSwitch: {
+    flexDirection: 'row',
+    backgroundColor: Theme.bgSurface,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    borderRadius: 10,
+    padding: 4,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  modeTabActive: {
+    backgroundColor: Theme.bgElevated,
+    borderWidth: 1,
+    borderColor: Theme.borderStrong,
+  },
+  modeTabText: {
+    color: Theme.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modeTabTextActive: {
+    color: Theme.textPrimary,
   },
   searchCard: {
     backgroundColor: Theme.bgSurface,
@@ -479,12 +575,22 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   footer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
     alignItems: 'center',
+    gap: 6,
     paddingTop: 10,
   },
+  footerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Theme.pos,
+  },
   footerText: {
-    color: Theme.textMuted,
+    color: Theme.textSecondary,
     fontSize: 11,
-    fontWeight: '500',
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
 })

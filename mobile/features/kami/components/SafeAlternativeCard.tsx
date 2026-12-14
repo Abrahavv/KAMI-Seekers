@@ -12,14 +12,19 @@ export function SafeAlternativeCard({ alternative, onSelect }: Props) {
   return (
     <Pressable onPress={() => onSelect(alternative.mint)} style={styles.card}>
       <View style={styles.headerRow}>
-        <Text style={styles.kicker}>SAFE ALTERNATIVE TODAY</Text>
+        <Text style={styles.kicker}>VERIFIED SAFE ALTERNATIVE (LIVE)</Text>
         <View style={styles.scorePill}>
           <Text style={styles.scoreText}>{alternative.score}/100</Text>
         </View>
       </View>
-      <Text style={styles.title}>{alternative.name}</Text>
-      <Text style={styles.reason}>{alternative.reason}</Text>
-      <Text style={styles.cta}>Tap to inspect {alternative.symbol} →</Text>
+      <Text style={styles.title}>
+        {alternative.name} ({alternative.symbol})
+      </Text>
+      <Text style={styles.reason}>
+        {alternative.reason}
+        {alternative.netOutUsd != null ? ` · Net exit: $${alternative.netOutUsd.toFixed(2)}` : ''}
+      </Text>
+      <Text style={styles.cta}>Tap to audit {alternative.symbol} →</Text>
     </Pressable>
   )
 }
