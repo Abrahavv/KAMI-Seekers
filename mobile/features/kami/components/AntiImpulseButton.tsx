@@ -6,6 +6,7 @@ import { LAMPORTS_PER_SOL, TransactionMessage, VersionedTransaction } from '@sol
 import { createMemoInstruction } from '@solana/spl-memo'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useNetwork } from '@/features/network/use-network'
+import { withRpcRetry, withRpcTimeout } from '@/constants/app-config'
 import { Theme } from '@/constants/theme'
 import { KamiVerdict } from '../types'
 import { buildJupiterSwapUrl, formatTokenQty, requestKamiAttestation } from '../api'
@@ -18,6 +19,20 @@ interface Props {
 const HOLD_MS = 3000
 const TICK_MS = 100
 const MIN_DEVNET_LAMPORTS = 50_000
+
+function normalizeWalletError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (/reject|cancel|declin|denied/i.test(raw)) {
+    return 'Signature cancelled in wallet.'
+  }
+  if (/BlockheightExceeded|expired|blockhash not found/i.test(raw)) {
+    return 'Transaction blockhash expired before confirmation. Please tap Sign again.'
+  }
+  if (/disconnect|authorization/i.test(raw)) {
+    return 'Wallet session disconnected. Reconnect wallet and retry.'
+  }
+  return raw || 'Wallet signing cancelled or failed'
+}
 
 export function AntiImpulseButton({ verdict }: Props) {
   const { account, connect, connection, signAndSendTransactions } = useMobileWallet()
@@ -35,7 +50,8 @@ export function AntiImpulseButton({ verdict }: Props) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const elapsedRef = useRef(0)
 
-  const jupUrl = verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint)
+  const jupUrl =
+    verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint, verdict.amountUsd)
   const estTokens =
     verdict.priceUsd && verdict.priceUsd > 0 && verdict.execution
       ? formatTokenQty(verdict.execution.netOutUsd / verdict.priceUsd)
@@ -86,7 +102,12 @@ export function AntiImpulseButton({ verdict }: Props) {
     setError(null)
     setGateNotice(null)
     try {
-      const res = await requestKamiAttestation(verdict.mint, verdict.amountUsd, false)
+      const res = await requestKamiAttestation(
+        verdict.mint,
+        verdict.amountUsd,
+        false,
+        verdict.attestation?.holdChallenge,
+      )
       if (res.status === 403) {
         setGateNotice(`HTTP 403 Enforced: ${res.data.error || 'Server blocked unsafe signing'}`)
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {})
@@ -104,34 +125,63 @@ export function AntiImpulseButton({ verdict }: Props) {
     setSigning(true)
 
     try {
-      const attest = await requestKamiAttestation(verdict.mint, verdict.amountUsd, unlocked)
+      const attest = await requestKamiAttestation(
+        verdict.mint,
+        verdict.amountUsd,
+        unlocked,
+        verdict.attestation?.holdChallenge,
+      )
       if (attest.status === 403 || !attest.data.allowed) {
         throw new Error(attest.data.error || 'Blocked by KAMI HTTP 403 Risk Gate')
       }
 
       const activeAccount = account ?? (await connect())
+      if (!activeAccount?.publicKey) {
+        throw new Error('Wallet connection returned no public key.')
+      }
       const payerKey = activeAccount.publicKey
 
       if (selectedNetwork.id === 'solana:devnet') {
         try {
-          const bal = await connection.getBalance(payerKey, 'confirmed')
+          const bal = await withRpcTimeout(
+            connection.getBalance(payerKey, 'confirmed'),
+            8_000,
+            'Devnet balance check',
+          )
           if (bal < MIN_DEVNET_LAMPORTS) {
-            const dropSig = await connection.requestAirdrop(
-              payerKey,
-              Math.round(0.1 * LAMPORTS_PER_SOL),
+            const dropSig = await withRpcTimeout(
+              connection.requestAirdrop(payerKey, Math.round(0.1 * LAMPORTS_PER_SOL)),
+              10_000,
+              'Devnet airdrop',
             )
-            const bh = await connection.getLatestBlockhash('confirmed')
-            await connection.confirmTransaction({ signature: dropSig, ...bh }, 'confirmed')
+            const bh = await withRpcTimeout(
+              connection.getLatestBlockhash('confirmed'),
+              8_000,
+              'Devnet blockhash',
+            )
+            await withRpcTimeout(
+              connection.confirmTransaction({ signature: dropSig, ...bh }, 'confirmed'),
+              15_000,
+              'Devnet airdrop confirmation',
+            )
           }
         } catch {
-          // Proceed even if public Devnet faucet is rate-limited
+          // Non-fatal if public Devnet faucet is rate-limited
         }
       }
 
       const {
         context: { slot: minContextSlot },
         value: latestBlockhash,
-      } = await connection.getLatestBlockhashAndContext()
+      } = await withRpcRetry(
+        () =>
+          withRpcTimeout(
+            connection.getLatestBlockhashAndContext('confirmed'),
+            12_000,
+            'Solana latest blockhash',
+          ),
+        1,
+      )
 
       const memoText = attest.data.memoText || buildKamiMemoText(verdict)
       const message = new TransactionMessage({
@@ -142,13 +192,20 @@ export function AntiImpulseButton({ verdict }: Props) {
 
       const tx = new VersionedTransaction(message)
       const sig = await signAndSendTransactions(tx, minContextSlot)
-      await connection.confirmTransaction({ signature: sig, ...latestBlockhash }, 'confirmed')
+
+      const confirmation = await withRpcTimeout(
+        connection.confirmTransaction({ signature: sig, ...latestBlockhash }, 'confirmed'),
+        22_000,
+        'Transaction confirmation',
+      )
+      if (confirmation.value?.err) {
+        throw new Error('On-chain transaction failed execution.')
+      }
 
       setSignature(sig)
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {})
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Wallet signing cancelled or failed'
-      setError(msg)
+      setError(normalizeWalletError(err))
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {})
     } finally {
       setSigning(false)
@@ -185,7 +242,7 @@ export function AntiImpulseButton({ verdict }: Props) {
           </Text>
         </Pressable>
         <View style={styles.lockFooter}>
-          <Text style={styles.helper}>Physical 3s hold + server HTTP 403 gate active.</Text>
+          <Text style={styles.helper}>Physical 3s hold + HMAC server HTTP 403 gate active.</Text>
           <Pressable onPress={handleTest403Gate}>
             <Text style={styles.testLink}>Test 403 Gate</Text>
           </Pressable>
@@ -197,7 +254,7 @@ export function AntiImpulseButton({ verdict }: Props) {
 
   return (
     <View style={styles.wrap}>
-      {/* Direct Jupiter Swap Button for User's Custom USD Amount */}
+      {/* Direct Jupiter Swap Button with User's Exact USD Amount */}
       <Pressable
         onPress={() => WebBrowser.openBrowserAsync(jupUrl)}
         style={[styles.jupBtn, isRed && styles.jupBtnRisk]}
@@ -285,6 +342,7 @@ const styles = StyleSheet.create({
     borderColor: Theme.neg,
     borderRadius: 10,
     paddingVertical: 15,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -299,11 +357,14 @@ const styles = StyleSheet.create({
     color: Theme.neg,
     fontSize: 13,
     fontWeight: '800',
+    textAlign: 'center',
   },
   lockFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
     paddingHorizontal: 2,
   },
   helper: {
@@ -328,6 +389,7 @@ const styles = StyleSheet.create({
     borderColor: Theme.pos,
     borderRadius: 10,
     paddingVertical: 13,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -338,11 +400,13 @@ const styles = StyleSheet.create({
     color: Theme.textPrimary,
     fontSize: 13,
     fontWeight: '800',
+    textAlign: 'center',
   },
   signBtn: {
     backgroundColor: Theme.textPrimary,
     borderRadius: 10,
     paddingVertical: 14,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -350,6 +414,7 @@ const styles = StyleSheet.create({
     color: Theme.bgCanvas,
     fontSize: 13.5,
     fontWeight: '800',
+    textAlign: 'center',
   },
   receiptBox: {
     backgroundColor: Theme.bgSurface,

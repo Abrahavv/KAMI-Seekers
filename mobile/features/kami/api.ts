@@ -1,3 +1,4 @@
+import { PublicKey } from '@solana/web3.js'
 import { AppConfig } from '@/constants/app-config'
 import {
   AuditAmount,
@@ -9,6 +10,7 @@ import {
 
 const BASE58_ANYWHERE_RE = /[1-9A-HJ-NP-Za-km-z]{32,44}/g
 const POOL_URL_HINT_RE = /(?:dexscreener\.com\/solana\/|geckoterminal\.com\/solana\/pools\/)/i
+const WALLET_PRESET_ALIASES = new Set(['demo', 'skr', 'defi', 'rwa'])
 
 export const COINGECKO_API_URL = 'https://www.coingecko.com/en/api'
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
@@ -50,11 +52,27 @@ export const DEFAULT_PRESETS: JudgePreset[] = [
   },
 ]
 
-export function buildJupiterSwapUrl(mint: string): string {
+/**
+ * Validates a Solana Base58 string using real `@solana/web3.js` PublicKey decoding (32 bytes).
+ */
+export function isValidSolanaPublicKey(candidate: string): boolean {
+  const trimmed = candidate.trim()
+  if (trimmed.length < 32 || trimmed.length > 44) return false
+  try {
+    const pk = new PublicKey(trimmed)
+    return pk.toBytes().byteLength === 32
+  } catch {
+    return false
+  }
+}
+
+export function buildJupiterSwapUrl(mint: string, amountUsd = 100): string {
+  const safeAmt = sanitizeUsdAmount(amountUsd, 100)
   if (mint === USDC_MINT) {
     return `https://jup.ag/swap/${SOL_MINT}-${USDC_MINT}`
   }
-  return `https://jup.ag/swap/${USDC_MINT}-${mint}`
+  const usdcAtomic = (BigInt(safeAmt) * 1_000_000n).toString()
+  return `https://jup.ag/swap/${USDC_MINT}-${mint}?inAmount=${usdcAtomic}`
 }
 
 export function sanitizeUsdAmount(raw: number | string, fallback = 100): number {
@@ -63,16 +81,31 @@ export function sanitizeUsdAmount(raw: number | string, fallback = 100): number 
   return n
 }
 
+export function parseStrictUsdInput(raw: string): { valid: true; value: number } | { valid: false; error: string } {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, error: 'Enter a whole USD amount between $1 and $100,000.' }
+  }
+  const parsed = Number(trimmed)
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100_000) {
+    return { valid: false, error: 'Amount must be between $1 and $100,000.' }
+  }
+  return { valid: true, value: parsed }
+}
+
 export function parseSharedInput(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   if (POOL_URL_HINT_RE.test(trimmed)) {
     return trimmed.slice(0, 512)
   }
+  if (isValidSolanaPublicKey(trimmed)) {
+    return trimmed
+  }
   const matches = trimmed.match(BASE58_ANYWHERE_RE)
   if (matches) {
     for (const candidate of matches) {
-      if (candidate.length >= 32 && candidate.length <= 44) {
+      if (isValidSolanaPublicKey(candidate)) {
         return candidate
       }
     }
@@ -110,7 +143,7 @@ export async function fetchKamiAudit(
   const safeAmt = sanitizeUsdAmount(amount, 100)
   const url = `${AppConfig.apiUrl}/api/audit?q=${encodeURIComponent(cleaned)}&amount=${safeAmt}`
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15_000)
+  const timer = setTimeout(() => controller.abort(), 20_000)
   const onExternalAbort = () => controller.abort()
   externalSignal?.addEventListener('abort', onExternalAbort)
 
@@ -148,10 +181,13 @@ export async function fetchKamiWallet(
   if (!cleaned) {
     throw new Error('Enter a Solana wallet address or tap SKR Holder')
   }
+  if (!WALLET_PRESET_ALIASES.has(cleaned.toLowerCase()) && !isValidSolanaPublicKey(cleaned)) {
+    throw new Error('Invalid Solana wallet address (expected valid Base58 PublicKey).')
+  }
 
   const url = `${AppConfig.apiUrl}/api/wallet?address=${encodeURIComponent(cleaned)}`
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15_000)
+  const timer = setTimeout(() => controller.abort(), 20_000)
   const onExternalAbort = () => controller.abort()
   externalSignal?.addEventListener('abort', onExternalAbort)
 
@@ -185,9 +221,10 @@ export async function requestKamiAttestation(
   mint: string,
   amount: number,
   antiImpulseUnlocked: boolean,
+  holdChallenge?: string,
 ): Promise<{ status: number; data: KamiAttestationResponse }> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 12_000)
+  const timer = setTimeout(() => controller.abort(), 14_000)
   try {
     const res = await fetch(`${AppConfig.apiUrl}/api/attest`, {
       method: 'POST',
@@ -196,6 +233,7 @@ export async function requestKamiAttestation(
         mint,
         amount: sanitizeUsdAmount(amount, 100),
         antiImpulseUnlocked,
+        holdChallenge: holdChallenge || undefined,
       }),
       signal: controller.signal,
     })
@@ -233,7 +271,8 @@ export function formatSignedUsd(n: number | null | undefined): string {
 
 export function formatTokenPrice(price: number | null | undefined): string {
   if (price == null || !Number.isFinite(price) || price <= 0) return '—'
-  if (price >= 1) return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
+  if (price >= 1)
+    return `$${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
   if (price >= 0.0001) return `$${price.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')}`
   if (price >= 0.00000001) return `$${price.toFixed(8).replace(/0+$/, '')}`
   return `$${price.toExponential(2)}`

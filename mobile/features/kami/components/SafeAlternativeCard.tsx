@@ -12,7 +12,7 @@ interface Props {
 }
 
 export function SafeAlternativeCard({ alternative, amount, onSelect }: Props) {
-  const jupUrl = alternative.jupiterUrl || buildJupiterSwapUrl(alternative.mint)
+  const jupUrl = buildJupiterSwapUrl(alternative.mint, amount)
 
   return (
     <View style={styles.card}>
@@ -90,16 +90,19 @@ const styles = StyleSheet.create({
   },
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 7,
     marginTop: 4,
   },
   auditBtn: {
     flex: 1,
+    minWidth: 110,
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
     paddingVertical: 9,
+    paddingHorizontal: 8,
     alignItems: 'center',
   },
   auditBtnText: {
@@ -109,14 +112,17 @@ const styles = StyleSheet.create({
   },
   jupBtn: {
     flex: 1.4,
+    minWidth: 150,
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
     paddingVertical: 9,
+    paddingHorizontal: 8,
     alignItems: 'center',
   },
   jupBtnText: {
     color: Theme.bgCanvas,
     fontSize: 12,
     fontWeight: '800',
+    textAlign: 'center',
   },
 })

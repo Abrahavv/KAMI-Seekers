@@ -1,4 +1,5 @@
 import { runKamiAudit } from '../lib/verdict.mjs';
+import { verifyHoldChallenge } from '../lib/riskMath.mjs';
 import { checkRateLimit } from '../lib/rateLimit.mjs';
 import { applyApiHeaders, readBoundedJsonBody, sendSanitizedError } from '../lib/httpSecurity.mjs';
 
@@ -6,7 +7,8 @@ import { applyApiHeaders, readBoundedJsonBody, sendSanitizedError } from '../lib
  * Server-Enforced Pre-Sign Attestation Gate (POST /api/attest)
  * Re-evaluates the token fresh on the server and enforces HTTP 403 Forbidden if:
  *  1) The token is in fail-closed VETO (honeypot, dead pool < $1K, missing price/security feed), OR
- *  2) The token is RED (< 45/100) and the 3-second physical Anti-Impulse hold was not completed.
+ *  2) The token is RED (< 45/100) and EITHER antiImpulseUnlocked !== true OR the server-signed
+ *     HMAC holdChallenge has not aged >= 3,000 ms (preventing forged client-boolean bypasses).
  */
 export default async function handler(req, res) {
   applyApiHeaders(res, 'no-store');
@@ -53,16 +55,35 @@ export default async function handler(req, res) {
       return;
     }
 
-    if (verdict.tier === 'RED' && body.antiImpulseUnlocked !== true) {
-      res.statusCode = 403;
-      res.end(JSON.stringify({
-        allowed: false,
-        code: 'ANTI_IMPULSE_LOCK_REQUIRED',
-        error: 'Blocked by KAMI Gate: complete the 3-second Anti-Impulse Hold to sign high-risk RED tokens.',
-        score: verdict.score,
-        tier: verdict.tier
-      }));
-      return;
+    if (verdict.tier === 'RED') {
+      if (body.antiImpulseUnlocked !== true) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({
+          allowed: false,
+          code: 'ANTI_IMPULSE_LOCK_REQUIRED',
+          error: 'Blocked by KAMI Gate: complete the 3-second Anti-Impulse Hold to sign high-risk RED tokens.',
+          score: verdict.score,
+          tier: verdict.tier
+        }));
+        return;
+      }
+
+      const challengeCheck = verifyHoldChallenge(
+        body.holdChallenge,
+        verdict.mint,
+        verdict.amountUsd
+      );
+      if (!challengeCheck.valid) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({
+          allowed: false,
+          code: 'ANTI_IMPULSE_CHALLENGE_REJECTED',
+          error: `Blocked by KAMI Server Gate: ${challengeCheck.reason}`,
+          score: verdict.score,
+          tier: verdict.tier
+        }));
+        return;
+      }
     }
 
     res.statusCode = 200;

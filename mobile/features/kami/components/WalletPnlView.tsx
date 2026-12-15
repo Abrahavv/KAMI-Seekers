@@ -20,14 +20,14 @@ import {
   formatTokenPrice,
   formatTokenQty,
   formatUsdCompact,
-  sanitizeUsdAmount,
+  parseStrictUsdInput,
 } from '../api'
 
 interface Props {
   connectedWallet: string | null
   amount: number
   onChangeAmount: (amount: number) => void
-  onAuditToken: (mint: string) => void
+  onAuditToken: (mint: string, amountOverride?: number) => void
 }
 
 const ALLOC_COLORS = ['#22c55e', '#38bdf8', '#eab308', '#a855f7', '#f97316', '#64748b']
@@ -47,8 +47,9 @@ function fmtShortDate(iso: string | null): string {
 export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAuditToken }: Props) {
   const [addressInput, setAddressInput] = useState(connectedWallet || '')
   const [buyAmtDraft, setBuyAmtDraft] = useState<string | null>(null)
+  const [buyAmtError, setBuyAmtError] = useState<string | null>(null)
   const [subTab, setSubTab] = useState<WalletSubTab>('coins')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<KamiWalletReport | null>(null)
 
@@ -107,6 +108,11 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
         if (!active || (err instanceof Error && err.name === 'AbortError')) return
         setError(err instanceof Error ? err.message : 'Unable to fetch Solana Wallet Portfolio.')
       })
+      .finally(() => {
+        if (active && abortRef.current === controller) {
+          setLoading(false)
+        }
+      })
 
     return () => {
       active = false
@@ -114,15 +120,26 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
     }
   }, [connectedWallet])
 
+  function resolveCommittedBuyAmount(): number {
+    if (buyAmtDraft === null) return amount
+    const check = parseStrictUsdInput(buyAmtDraft)
+    if (!check.valid) {
+      setBuyAmtError(check.error)
+      return amount
+    }
+    setBuyAmtError(null)
+    setBuyAmtDraft(null)
+    onChangeAmount(check.value)
+    return check.value
+  }
+
   function applyBuyAmount() {
     Keyboard.dismiss()
-    const parsed = Number(buyAmtText)
-    setBuyAmtDraft(null)
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
-      return
-    }
-    onChangeAmount(sanitizeUsdAmount(parsed, amount))
+    resolveCommittedBuyAmount()
   }
+
+  const parsedDraft = buyAmtDraft !== null ? parseStrictUsdInput(buyAmtDraft) : null
+  const activeButtonAmount = parsedDraft && parsedDraft.valid ? parsedDraft.value : amount
 
   return (
     <View style={styles.wrap}>
@@ -198,7 +215,7 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
             </View>
           </View>
 
-          {/* 4 Executive KPIs */}
+          {/* 4 Executive KPIs (Responsive 2x2 Flex Grid) */}
           <View style={styles.kpiGrid}>
             <View style={styles.kpiCell}>
               <Text style={styles.kpiLabel}>Current Balance</Text>
@@ -285,8 +302,12 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
                   <Text style={styles.buySizePrefix}>$</Text>
                   <TextInput
                     value={buyAmtText}
-                    onChangeText={setBuyAmtDraft}
+                    onChangeText={(txt) => {
+                      setBuyAmtDraft(txt)
+                      if (buyAmtError) setBuyAmtError(null)
+                    }}
                     onSubmitEditing={applyBuyAmount}
+                    onBlur={applyBuyAmount}
                     keyboardType="number-pad"
                     returnKeyType="done"
                     maxLength={6}
@@ -294,17 +315,25 @@ export function WalletPnlView({ connectedWallet, amount, onChangeAmount, onAudit
                   />
                 </View>
                 <Pressable onPress={applyBuyAmount} style={styles.miniBtn}>
-                  <Text style={styles.miniBtnText}>Set ${amount}</Text>
+                  <Text style={styles.miniBtnText}>Apply ${activeButtonAmount}</Text>
                 </Pressable>
               </View>
+              {buyAmtError && <Text style={styles.amountErrorText}>{buyAmtError}</Text>}
 
               {report.holdings.length > 0 ? (
                 report.holdings.map((h) => (
                   <HoldingItem
                     key={h.mint}
                     holding={h}
-                    amount={amount}
-                    onAudit={() => onAuditToken(h.mint)}
+                    amount={activeButtonAmount}
+                    onAudit={() => {
+                      const committed = resolveCommittedBuyAmount()
+                      onAuditToken(h.mint, committed)
+                    }}
+                    onBuyJupiter={() => {
+                      const committed = resolveCommittedBuyAmount()
+                      WebBrowser.openBrowserAsync(buildJupiterSwapUrl(h.mint, committed))
+                    }}
                   />
                 ))
               ) : (
@@ -407,12 +436,15 @@ function HoldingItem({
   holding,
   amount,
   onAudit,
+  onBuyJupiter,
 }: {
   holding: KamiWalletHolding
   amount: number
   onAudit: () => void
+  onBuyJupiter: () => void
 }) {
-  const [imgErr, setImgErr] = useState(false)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const imgErr = Boolean(holding.imageUrl && failedUrl === holding.imageUrl)
   const tagColor =
     holding.liquidityTag === 'LIQUID'
       ? Theme.pos
@@ -420,7 +452,6 @@ function HoldingItem({
         ? Theme.warn
         : Theme.neg
   const chgColor = holding.change24hPct >= 0 ? Theme.pos : Theme.neg
-  const jupUrl = holding.jupiterUrl || buildJupiterSwapUrl(holding.mint)
 
   return (
     <View style={styles.holdingCard}>
@@ -431,7 +462,7 @@ function HoldingItem({
               source={{ uri: holding.imageUrl }}
               style={styles.holdingIcon}
               contentFit="cover"
-              onError={() => setImgErr(true)}
+              onError={() => setFailedUrl(holding.imageUrl)}
             />
           ) : (
             <View style={styles.holdingFallback}>
@@ -440,7 +471,7 @@ function HoldingItem({
               </Text>
             </View>
           )}
-          <View style={{ flex: 1 }}>
+          <View style={styles.holdingMeta}>
             <View style={styles.holdingSymRow}>
               <Text style={styles.holdingSym}>{holding.symbol}</Text>
               <View style={[styles.liqTag, { borderColor: tagColor }]}>
@@ -482,10 +513,7 @@ function HoldingItem({
           <Pressable onPress={onAudit} style={styles.miniBtn}>
             <Text style={styles.miniBtnText}>Audit ${amount}</Text>
           </Pressable>
-          <Pressable
-            onPress={() => WebBrowser.openBrowserAsync(jupUrl)}
-            style={[styles.miniBtn, styles.miniBtnJup]}
-          >
+          <Pressable onPress={onBuyJupiter} style={[styles.miniBtn, styles.miniBtnJup]}>
             <Text style={[styles.miniBtnText, { color: Theme.pos }]}>
               Buy ${amount} Jupiter ↗
             </Text>
@@ -516,9 +544,10 @@ const styles = StyleSheet.create({
     color: Theme.textPrimary,
     fontSize: 12.5,
   },
-  btnRow: { flexDirection: 'row', gap: 6 },
+  btnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   primaryBtn: {
     flex: 1,
+    minWidth: 105,
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
     paddingVertical: 10,
@@ -561,7 +590,13 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 12,
   },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   walletLabel: { color: Theme.pos, fontSize: 9.5, fontWeight: '800', letterSpacing: 0.8 },
   walletAddr: { color: Theme.textPrimary, fontSize: 15, fontWeight: '800', marginTop: 2 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -572,10 +607,17 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   healthText: { fontSize: 11, fontWeight: '800' },
-  linkText: { color: Theme.textSecondary, fontSize: 11.5, fontWeight: '700', textDecorationLine: 'underline' },
+  linkText: {
+    color: Theme.textSecondary,
+    fontSize: 11.5,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
+  },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   kpiCell: {
-    width: '48.5%',
+    flexBasis: '46%',
+    flexGrow: 1,
+    minWidth: 135,
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
     borderColor: Theme.borderSubtle,
@@ -620,7 +662,18 @@ const styles = StyleSheet.create({
     height: 32,
   },
   buySizePrefix: { color: Theme.textSecondary, fontSize: 12, fontWeight: '700', marginRight: 3 },
-  buySizeInput: { flex: 1, color: Theme.textPrimary, fontSize: 12, fontWeight: '700', paddingVertical: 0 },
+  buySizeInput: {
+    flex: 1,
+    color: Theme.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+    paddingVertical: 0,
+  },
+  amountErrorText: {
+    color: Theme.neg,
+    fontSize: 11,
+    fontWeight: '600',
+  },
   holdingCard: {
     backgroundColor: Theme.bgElevated,
     borderWidth: 1,
@@ -629,8 +682,14 @@ const styles = StyleSheet.create({
     padding: 10,
     gap: 8,
   },
-  holdingTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  holdingLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  holdingTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  holdingLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  holdingMeta: { flex: 1, minWidth: 0 },
   holdingIcon: { width: 30, height: 30, borderRadius: 15, backgroundColor: Theme.bgSurface },
   holdingFallback: {
     width: 30,
@@ -654,6 +713,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
     paddingTop: 6,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,

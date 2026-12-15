@@ -1,5 +1,5 @@
 {
-  "name": "mobile",
+  "name": "kami-seeker-mobile",
   "scripts": {
     "android": "expo run:android",
     "android:build": "expo prebuild -p android",
@@ -15,8 +15,8 @@
     "start": "expo start",
     "web": "expo start --web"
   },
-  "displayName": "Expo Web3.js Minimal example",
-  "description": "A minimal template for building a Solana mobile app with Expo and React Native.",
+  "displayName": "KAMI — Solana Seeker Pre-Trade & Wallet Firewall",
+  "description": "Native Android pre-trade safety scanner and Wallet Portfolio/PnL firewall for Solana Seeker powered by CoinGecko API.",
   "usecase": "Mobile",
   "keywords": [
     "expo",

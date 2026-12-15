@@ -3,6 +3,7 @@ export type AnswerStatus = 'GOOD' | 'WARN' | 'RISK'
 export type AuditAmount = number
 export type KamiTabMode = 'scanner' | 'wallet'
 export type WalletSubTab = 'coins' | 'allocation' | 'txs'
+export type KamiTimeframeKey = '24H' | '72H' | '7D'
 
 export interface KamiAnswer {
   id: string
@@ -46,6 +47,19 @@ export interface KamiSparkline7d {
   change24hFromOhlcv: number | null
 }
 
+export interface KamiTimeframeHorizon {
+  timeframe: KamiTimeframeKey
+  hours: number
+  barsCount: number
+  sqrtScaleVs24h: number
+  volBps: number
+  volPct: number
+  changePct: number
+  low: number
+  high: number
+  prices: number[]
+}
+
 export interface KamiDexTrade {
   kind: 'BUY' | 'SELL'
   volumeUsd: number
@@ -63,6 +77,7 @@ export interface KamiMetrics {
   mintAuthority: string
   freezeAuthority: string
   isHoneypot: boolean
+  honeypotLabel?: string
   holdersCount: number | null
   top10Pct: number | null
   buyPct: number
@@ -82,6 +97,7 @@ export interface KamiVerdict {
   priceUsd: number | null
   change24hPct: number
   sparkline7d: KamiSparkline7d | null
+  timeframes?: Record<KamiTimeframeKey, KamiTimeframeHorizon> | null
   score: number
   tier: VerdictTier
   veto: boolean
@@ -95,6 +111,8 @@ export interface KamiVerdict {
   attestation: {
     digest: string
     memoText: string
+    holdChallenge?: string
+    minHoldMs?: number
   }
   metrics: KamiMetrics
   links: {

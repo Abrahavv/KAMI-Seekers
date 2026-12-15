@@ -167,7 +167,7 @@ export default function KamiHomeScreen() {
       const parsed = Linking.parse(url)
       const qParam = typeof parsed.queryParams?.q === 'string' ? parsed.queryParams.q : null
       const target = qParam || parseSharedInput(url)
-      if (target && target !== 'kami') {
+      if (target && target !== 'kami' && !/^https?:\/\/localhost/i.test(url)) {
         runAudit(target, amount)
       }
     }
@@ -186,6 +186,7 @@ export default function KamiHomeScreen() {
     try {
       if (account) {
         await disconnect()
+        setVerifiedSgtPubkey(null)
       } else {
         await connect()
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {})
@@ -220,6 +221,7 @@ export default function KamiHomeScreen() {
   }
 
   function handleChangeAmount(nextAmount: AuditAmount) {
+    if (nextAmount === amount && verdict?.amountUsd === nextAmount) return
     setAmount(nextAmount)
     Haptics.selectionAsync().catch(() => {})
     if (verdict) {
@@ -248,7 +250,7 @@ export default function KamiHomeScreen() {
             <View style={styles.logoWrap}>
               <Image source={TARGETSFI_LOGO} style={styles.brandLogo} contentFit="contain" />
             </View>
-            <View>
+            <View style={styles.brandTextWrap}>
               <View style={styles.brandRow}>
                 <Text style={styles.brand}>KAMI</Text>
                 {seekerVerified && (
@@ -257,7 +259,9 @@ export default function KamiHomeScreen() {
                   </View>
                 )}
               </View>
-              <Text style={styles.tagline}>by TargetsFi · Pre-Trade & Wallet Firewall</Text>
+              <Text style={styles.tagline} numberOfLines={1}>
+                by TargetsFi · Pre-Trade & Wallet Firewall
+              </Text>
             </View>
           </View>
 
@@ -295,10 +299,15 @@ export default function KamiHomeScreen() {
 
         {tabMode === 'wallet' ? (
           <WalletPnlView
+            key={connectedPubkey ?? 'demo'}
             connectedWallet={connectedPubkey}
             amount={amount}
             onChangeAmount={(nextAmt) => setAmount(nextAmt)}
-            onAuditToken={(mint) => runAudit(mint, amount)}
+            onAuditToken={(mint, auditAmt) => {
+              const targetAmt = auditAmt ?? amount
+              if (targetAmt !== amount) setAmount(targetAmt)
+              runAudit(mint, targetAmt)
+            }}
           />
         ) : (
           <>
@@ -372,7 +381,7 @@ export default function KamiHomeScreen() {
               <View style={styles.stateBox}>
                 <ActivityIndicator color={Theme.textPrimary} />
                 <Text style={styles.stateText}>
-                  Auditing live CoinGecko liquidity, S_max ladder, holders & DEX tape...
+                  Auditing live CoinGecko liquidity, S_max ladder, σ√Δt volatility & DEX tape...
                 </Text>
               </View>
             )}
@@ -394,8 +403,8 @@ export default function KamiHomeScreen() {
                 {verdict.safeAlternative && (
                   <SafeAlternativeCard
                     alternative={verdict.safeAlternative}
-                    amount={amount}
-                    onSelect={(mint) => runAudit(mint, amount)}
+                    amount={verdict.amountUsd}
+                    onSelect={(mint) => runAudit(mint, verdict.amountUsd)}
                   />
                 )}
                 <AntiImpulseButton
@@ -407,15 +416,14 @@ export default function KamiHomeScreen() {
           </>
         )}
 
-        {/* ONE Single Unified Brand Footer (CoinGecko wordmark once + Solana wordmark once) */}
+        {/* Official Clickable CoinGecko API Attribution + Solana Brand Footer */}
         <View style={styles.unifiedFooter}>
           <Pressable
             onPress={() => WebBrowser.openBrowserAsync(COINGECKO_API_URL)}
             style={styles.footerBrand}
           >
-            <Text style={styles.footerLabel}>Data by</Text>
             <Image source={COINGECKO_LOGO} style={styles.cgLogo} contentFit="contain" />
-            <Text style={styles.footerLabel}>↗</Text>
+            <Text style={styles.footerLabel}>Data powered by CoinGecko API ↗</Text>
           </Pressable>
 
           <View style={styles.footerBrand}>
@@ -470,7 +478,7 @@ function PresetCard({ preset, onPress }: { preset: JudgePreset; onPress: () => v
         </View>
       )}
 
-      <View style={{ flex: 1 }}>
+      <View style={styles.presetBody}>
         <View style={styles.presetTop}>
           <View style={styles.presetNameWrap}>
             <View
@@ -509,7 +517,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  brandLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  brandLeft: { flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1, minWidth: 0 },
+  brandTextWrap: { flex: 1, minWidth: 0 },
   logoWrap: {
     width: 36,
     height: 36,
@@ -521,7 +530,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   brandLogo: { width: 24, height: 24, borderRadius: 5 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   brand: { color: Theme.textPrimary, fontSize: 20, fontWeight: '900', letterSpacing: 1.4 },
   sgtBadge: {
     borderWidth: 1,
@@ -531,21 +540,21 @@ const styles = StyleSheet.create({
     paddingVertical: 1,
   },
   sgtBadgeText: { color: Theme.pos, fontSize: 9.5, fontWeight: '800' },
-  tagline: { color: Theme.textSecondary, fontSize: 11, marginTop: 2 },
+  tagline: { color: Theme.textSecondary, fontSize: 10.5, marginTop: 2 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   netPill: {
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     backgroundColor: Theme.bgSurface,
     borderRadius: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 7,
   },
   netPillText: { color: Theme.textSecondary, fontSize: 11.5, fontWeight: '700' },
   walletPill: {
     backgroundColor: Theme.textPrimary,
     borderRadius: 8,
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 7,
   },
   walletPillText: { color: Theme.bgCanvas, fontSize: 11.5, fontWeight: '800' },
@@ -598,7 +607,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Theme.borderStrong,
     borderRadius: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 10,
     alignItems: 'center',
   },
@@ -623,7 +632,9 @@ const styles = StyleSheet.create({
   sectionHint: { color: Theme.textMuted, fontSize: 10 },
   presetsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   presetChip: {
-    width: '48.5%',
+    flexBasis: '46%',
+    flexGrow: 1,
+    minWidth: 138,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -633,6 +644,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 10,
   },
+  presetBody: { flex: 1, minWidth: 0 },
   presetIcon: { width: 28, height: 28, borderRadius: 14, backgroundColor: Theme.bgElevated },
   presetFallback: {
     width: 28,
@@ -645,7 +657,7 @@ const styles = StyleSheet.create({
   },
   presetFallbackText: { fontSize: 11, fontWeight: '800' },
   presetTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4 },
-  presetNameWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
+  presetNameWrap: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1, minWidth: 0 },
   presetDot: { width: 6, height: 6, borderRadius: 3 },
   presetLabel: { color: Theme.textPrimary, fontSize: 12, fontWeight: '800' },
   presetChg: { fontSize: 10, fontWeight: '700' },
@@ -671,15 +683,17 @@ const styles = StyleSheet.create({
   verdictStack: { gap: 11 },
   unifiedFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     paddingTop: 10,
     marginTop: 4,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,
   },
-  footerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  footerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
   footerLabel: { color: Theme.textSecondary, fontSize: 10.5, fontWeight: '600' },
-  cgLogo: { width: 70, height: 15 },
-  solLogo: { width: 56, height: 11 },
+  cgLogo: { width: 68, height: 15 },
+  solLogo: { width: 54, height: 11 },
 })

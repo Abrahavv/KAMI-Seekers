@@ -3,13 +3,13 @@ import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-na
 import { Image } from 'expo-image'
 import * as WebBrowser from 'expo-web-browser'
 import { Theme, tierActionLabel, tierColor } from '@/constants/theme'
-import { AuditAmount, KamiVerdict } from '../types'
+import { AuditAmount, KamiTimeframeKey, KamiVerdict } from '../types'
 import {
   buildJupiterSwapUrl,
   formatTokenPrice,
   formatTokenQty,
   formatUsdCompact,
-  sanitizeUsdAmount,
+  parseStrictUsdInput,
 } from '../api'
 
 interface Props {
@@ -20,9 +20,12 @@ interface Props {
 }
 
 const QUICK_AMOUNTS = [20, 100, 500, 2500]
+const TIMEFRAME_KEYS: KamiTimeframeKey[] = ['24H', '72H', '7D']
 
 export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }: Props) {
   const [draftAmount, setDraftAmount] = useState<string | null>(null)
+  const [amountError, setAmountError] = useState<string | null>(null)
+  const [selectedTf, setSelectedTf] = useState<KamiTimeframeKey>('7D')
   const [failedIconUrl, setFailedIconUrl] = useState<string | null>(null)
 
   const customText = draftAmount ?? String(amount)
@@ -32,7 +35,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
   const chg = verdict.change24hPct || 0
   const chgColor = chg >= 0 ? Theme.pos : Theme.neg
   const exec = verdict.execution
-  const jupUrl = verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint)
+  const jupUrl = verdict.links?.jupiter || buildJupiterSwapUrl(verdict.mint, verdict.amountUsd)
   const estTokens =
     verdict.priceUsd && verdict.priceUsd > 0 && exec
       ? formatTokenQty(exec.netOutUsd / verdict.priceUsd)
@@ -40,23 +43,37 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
 
   function submitCustomAmount() {
     Keyboard.dismiss()
-    const parsed = Number(customText)
-    setDraftAmount(null)
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100_000) {
+    if (draftAmount === null) return
+    const check = parseStrictUsdInput(draftAmount)
+    if (!check.valid) {
+      setAmountError(check.error)
       return
     }
-    onChangeAmount(sanitizeUsdAmount(parsed, amount))
+    setAmountError(null)
+    setDraftAmount(null)
+    onChangeAmount(check.value)
   }
 
-  // Downsample 7D sparkline to 24 clean native vertical micro-bars
-  const sparkPrices = verdict.sparkline7d?.prices || []
+  // Active timeframe horizon (24H / 72H / 7D) with sqrt(Delta t) scaled volatility
+  const activeHorizon = verdict.timeframes?.[selectedTf] || null
+  const activePrices = activeHorizon?.prices || verdict.sparkline7d?.prices || []
+  const activeChangePct = activeHorizon
+    ? activeHorizon.changePct
+    : (verdict.sparkline7d?.change7dPct ?? 0)
+  const activeLow = activeHorizon ? activeHorizon.low : (verdict.sparkline7d?.low ?? 0)
+  const activeHigh = activeHorizon ? activeHorizon.high : (verdict.sparkline7d?.high ?? 0)
+
+  // Downsample active horizon closes to 24 clean native vertical micro-bars
   const sampledBars = (() => {
-    if (sparkPrices.length < 2) return []
+    if (activePrices.length < 2) return []
     const target = 24
     const out: number[] = []
     for (let i = 0; i < target; i++) {
-      const idx = Math.min(sparkPrices.length - 1, Math.floor((i / (target - 1)) * (sparkPrices.length - 1)))
-      out.push(sparkPrices[idx])
+      const idx = Math.min(
+        activePrices.length - 1,
+        Math.floor((i / (target - 1)) * (activePrices.length - 1)),
+      )
+      out.push(activePrices[idx])
     }
     const min = Math.min(...out)
     const max = Math.max(...out)
@@ -137,8 +154,12 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
             <Text style={styles.usdPrefix}>$</Text>
             <TextInput
               value={customText}
-              onChangeText={setDraftAmount}
+              onChangeText={(txt) => {
+                setDraftAmount(txt)
+                if (amountError) setAmountError(null)
+              }}
               onSubmitEditing={submitCustomAmount}
+              onBlur={submitCustomAmount}
               keyboardType="number-pad"
               returnKeyType="done"
               maxLength={6}
@@ -150,14 +171,17 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
           </Pressable>
         </View>
 
+        {amountError && <Text style={styles.amountErrorText}>{amountError}</Text>}
+
         <View style={styles.pillsRow}>
           {QUICK_AMOUNTS.map((val) => {
-            const active = val === amount
+            const active = val === amount && draftAmount === null
             return (
               <Pressable
                 key={val}
                 onPress={() => {
                   setDraftAmount(null)
+                  setAmountError(null)
                   onChangeAmount(val)
                 }}
                 style={[styles.amountPill, active && styles.amountPillActive]}
@@ -177,25 +201,54 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
               {estTokens ? ` (~${estTokens})` : ''}
             </Text>
             <Text style={styles.feeSub}>
-              {exec.lpFeeBps}bps LP + {(exec.slippageBps / 100).toFixed(2)}% slip
+              {exec.lpFeeBps}bps CPMM LP + {(exec.slippageBps / 100).toFixed(2)}% slip
             </Text>
           </View>
         )}
       </View>
 
-      {/* 7D Pool Price Trajectory Micro-Bars */}
-      {verdict.sparkline7d && sampledBars.length > 0 && (
+      {/* Multi-Horizon (24H / 72H / 7D) Trajectory & sqrt(Delta t) Volatility */}
+      {sampledBars.length > 0 && (
         <View style={styles.sparkBox}>
           <View style={styles.sparkTop}>
             <Text style={styles.sparkTitle}>
-              7D Price ({verdict.sparkline7d.change7dPct >= 0 ? '+' : ''}
-              {verdict.sparkline7d.change7dPct}%)
+              {selectedTf} Price ({activeChangePct >= 0 ? '+' : ''}
+              {activeChangePct}%)
             </Text>
+            {verdict.timeframes && (
+              <View style={styles.tfPills}>
+                {TIMEFRAME_KEYS.map((tf) => {
+                  const isSel = tf === selectedTf
+                  return (
+                    <Pressable
+                      key={tf}
+                      onPress={() => setSelectedTf(tf)}
+                      style={[styles.tfPill, isSel && styles.tfPillActive]}
+                    >
+                      <Text style={[styles.tfPillText, isSel && styles.tfPillTextActive]}>
+                        {tf}
+                      </Text>
+                    </Pressable>
+                  )
+                })}
+              </View>
+            )}
+          </View>
+
+          <View style={styles.sparkSubRow}>
+            {activeHorizon ? (
+              <Text style={styles.sparkVol}>
+                Vol σ: {activeHorizon.volPct.toFixed(2)}% (×
+                {activeHorizon.sqrtScaleVs24h.toFixed(2)} √Δt)
+              </Text>
+            ) : (
+              <Text style={styles.sparkVol}>Pool Trajectory</Text>
+            )}
             <Text style={styles.sparkRange}>
-              L: {formatTokenPrice(verdict.sparkline7d.low)} · H:{' '}
-              {formatTokenPrice(verdict.sparkline7d.high)}
+              L: {formatTokenPrice(activeLow)} · H: {formatTokenPrice(activeHigh)}
             </Text>
           </View>
+
           <View style={styles.barsRow}>
             {sampledBars.map((ratio, idx) => (
               <View
@@ -204,8 +257,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
                   styles.barCol,
                   {
                     height: Math.round(ratio * 32),
-                    backgroundColor:
-                      verdict.sparkline7d!.change7dPct >= 0 ? Theme.pos : Theme.neg,
+                    backgroundColor: activeChangePct >= 0 ? Theme.pos : Theme.neg,
                     opacity: 0.45 + (idx / sampledBars.length) * 0.55,
                   },
                 ]}
@@ -219,7 +271,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
       {Array.isArray(verdict.slippageLadder) && verdict.slippageLadder.length > 0 && (
         <View style={styles.ladderWrap}>
           <View style={styles.ladderHead}>
-            <Text style={[styles.ladderHeadText, { width: 54 }]}>SIZE</Text>
+            <Text style={[styles.ladderHeadText, { width: 52 }]}>SIZE</Text>
             <Text style={[styles.ladderHeadText, { flex: 1 }]}>NET VALUE</Text>
             <Text style={[styles.ladderHeadText, { flex: 1 }]}>FEE + SLIP</Text>
             <Text style={[styles.ladderHeadText, { width: 62, textAlign: 'center' }]}>GATE</Text>
@@ -235,10 +287,14 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
             return (
               <Pressable
                 key={row.inUsd}
-                onPress={() => onChangeAmount(row.inUsd)}
+                onPress={() => {
+                  setDraftAmount(null)
+                  setAmountError(null)
+                  onChangeAmount(row.inUsd)
+                }}
                 style={[styles.ladderRow, selected && styles.ladderRowSelected]}
               >
-                <Text style={[styles.ladderSize, { width: 54 }]}>${row.inUsd}</Text>
+                <Text style={[styles.ladderSize, { width: 52 }]}>${row.inUsd}</Text>
                 <Text style={[styles.ladderNet, { flex: 1 }]}>${row.netOutUsd.toFixed(2)}</Text>
                 <Text style={[styles.ladderSlip, { flex: 1 }]}>
                   -{(row.totalCostBps / 100).toFixed(2)}%
@@ -293,7 +349,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
         </View>
       )}
 
-      {/* 6-Cell Security & Depth Radar */}
+      {/* 6-Cell Security & Depth Radar (Responsive 3x2 Flex Grid) */}
       <View style={styles.metricsGrid}>
         <MetricCell
           label="Pool Depth"
@@ -335,7 +391,7 @@ export function VerdictCard({ verdict, amount, onChangeAmount, seekerVerified }:
         </View>
       )}
 
-      {/* Clean Explorer Links Row (Zero duplicate brand logos) */}
+      {/* Clean Explorer Links Row */}
       <View style={styles.footerRow}>
         <Text style={styles.contractLabel}>
           CA: {verdict.mint.slice(0, 6)}...{verdict.mint.slice(-4)}
@@ -386,6 +442,7 @@ const styles = StyleSheet.create({
   },
   identityRow: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -413,6 +470,7 @@ const styles = StyleSheet.create({
   },
   tokenInfo: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   symbolRow: {
@@ -447,6 +505,7 @@ const styles = StyleSheet.create({
   priceRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 7,
     marginTop: 2,
   },
@@ -490,6 +549,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
   },
   calcLabel: {
     color: Theme.textSecondary,
@@ -544,6 +605,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  amountErrorText: {
+    color: Theme.neg,
+    fontSize: 11,
+    fontWeight: '600',
+  },
   pillsRow: {
     flexDirection: 'row',
     gap: 6,
@@ -573,6 +639,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
     paddingTop: 6,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,
@@ -597,17 +665,54 @@ const styles = StyleSheet.create({
     borderColor: Theme.borderSubtle,
     borderRadius: 8,
     padding: 10,
-    gap: 8,
+    gap: 6,
   },
   sparkTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 6,
   },
   sparkTitle: {
-    color: Theme.textSecondary,
-    fontSize: 11,
+    color: Theme.textPrimary,
+    fontSize: 11.5,
     fontWeight: '700',
+  },
+  tfPills: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  tfPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: Theme.borderSubtle,
+    backgroundColor: Theme.bgSurface,
+  },
+  tfPillActive: {
+    borderColor: Theme.textPrimary,
+    backgroundColor: Theme.textPrimary,
+  },
+  tfPillText: {
+    color: Theme.textSecondary,
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  tfPillTextActive: {
+    color: Theme.bgCanvas,
+  },
+  sparkSubRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
+  },
+  sparkVol: {
+    color: Theme.textSecondary,
+    fontSize: 10,
+    fontWeight: '600',
   },
   sparkRange: {
     color: Theme.textMuted,
@@ -755,7 +860,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   metricCell: {
-    width: '31.8%',
+    flexBasis: '29%',
+    flexGrow: 1,
+    minWidth: 88,
     backgroundColor: Theme.bgElevated,
     borderRadius: 7,
     padding: 8,
@@ -812,6 +919,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
     paddingTop: 8,
     borderTopWidth: 1,
     borderColor: Theme.borderSubtle,
