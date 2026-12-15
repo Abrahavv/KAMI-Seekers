@@ -179,7 +179,7 @@ KAMI-Seekers/
 │   └── verify.mjs                   # 8-stage Principal Judge verification suite (1,000 fuzz, live parity)
 └── mobile/                          # Official `npx solana-mobile@latest create` native Android app
     ├── .env.example                 # Public proxy URL & configurable Devnet/Mainnet Solana RPC URLs
-    ├── app.json                     # Android package `com.kami.seeker` (`slug: kami`), camera & EAS ID
+    ├── app.json                     # Android package `com.kami.seeker`, camera permission & EAS projectId
     ├── eas.json                     # Node 22.14.0 pinned cloud APK build profiles
     ├── eslint.config.js             # Expo flat ESLint config
     ├── metro.config.js              # Project-scoped Metro transform cache
